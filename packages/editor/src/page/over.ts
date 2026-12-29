@@ -6,13 +6,18 @@ const PICTURES = /^(img|svg|video|canvas|input|button|select|textarea|progress|m
 
 const SEEN = { opacityProperty: true, visibilityProperty: true }
 
-/** The words that one can read there. `innerText` would have those, too, that have faded away. */
+/** The words that one can read there. `innerText` would have those, too, that have faded or been moved away. */
 export function wordsOf(el: Element | null): string {
   if (!el) return ''
   const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
   let out = ''
-  for (let n = texts.nextNode(); n; n = texts.nextNode())
-    if (n.parentElement?.checkVisibility(SEEN)) out += ` ${n.textContent}`
+  for (let n = texts.nextNode(); n; n = texts.nextNode()) {
+    if (!n.textContent!.trim() || !n.parentElement?.checkVisibility(SEEN)) continue
+    range.selectNodeContents(n)
+    const { left, right, top, bottom } = range.getBoundingClientRect()
+    if (right > 0 && bottom > 0 && left < innerWidth && top < innerHeight) out += ` ${n.textContent}`
+  }
   return out.replace(/\s+/g, ' ').trim()
 }
 const named = (el: Element) =>

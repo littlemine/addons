@@ -323,9 +323,21 @@ export class Picker {
 
   /** What the picture shows at a place of the window: the thing without which it looks different there. */
   private seen(camera: FreeCamera, place: Place): Object3D | undefined {
+    const all = this.stage.things(camera.view.scene)
+    // What nobody sees can have a depth.
+    const away = all.filter(o => materialsOf(o).every(isAway))
+    return this.without(away, () =>
+      this.search(
+        camera,
+        place,
+        all.filter(o => !away.includes(o)),
+      ),
+    )
+  }
+
+  private search(camera: FreeCamera, place: Place, all: Object3D[]): Object3D | undefined {
     /** Halves, always on with the one that matters more. */
-    const search = (all: Object3D[], change: (objects: Object3D[]) => number, least: number) => {
-      let left = all
+    const halve = (left: Object3D[], change: (objects: Object3D[]) => number, least: number) => {
       if (!left.length || change(left) <= least) return
       while (left.length > 1) {
         const half = left.slice(0, left.length >> 1)
@@ -338,10 +350,9 @@ export class Picker {
     }
     const { from, way } = camera.ray(...this.share(camera, place))
     const sphere = new Sphere()
-    const all = this.stage.things(camera.view.scene)
     const met = all.filter(o => !sphereOf(o, sphere) || meets(sphere, from, way))
     const find = (change: (objects: Object3D[]) => number, least: number) =>
-      search(met, change, least) ?? (met.length < all.length ? search(all, change, least) : undefined)
+      halve(met, change, least) ?? (met.length < all.length ? halve(all, change, least) : undefined)
 
     // How far away it is there changes only without the thing itself, and not without a lamp or what it mirrors.
     const far = () => {
@@ -355,14 +366,14 @@ export class Picker {
           Math.max(Math.abs(there) * 1e-5, Math.abs(far() - there) * 3),
         )
       : undefined
-    // Glass, smoke and fire leave no depth. They count where they matter more than what is behind them.
-    const thin = met.filter(o => materialsOf(o).every(m => m?.transparent && !m.depthWrite))
+    // Glass, smoke, fire and some signs leave no depth. They count where they matter more than what is behind them.
+    const thin = met.filter(o => materialsOf(o).some(m => m && !m.depthWrite))
     if (solid && !thin.length) return solid
     const { look, noise } = this.base([place])
     const change = (objects: Object3D[]) =>
       this.without(objects, () => unlike(look[0]!, this.look([place])[0]!))
     if (!solid) return find(change, noise[0]!)
-    return search(thin, change, Math.max(noise[0]!, change([solid]))) ?? solid
+    return halve(thin, change, Math.max(noise[0]!, change([solid]))) ?? solid
   }
 
   /** Everything that a click on the picture can tell. */
