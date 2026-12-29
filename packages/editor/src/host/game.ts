@@ -94,9 +94,11 @@ export function commandOf(root: string, wanted?: string): string[] | undefined {
 /** A name in place of the number would be a page elsewhere that has found a way in. */
 const isOurs = ({ headers }: IncomingMessage) => /^127\.0\.0\.1:\d+$/.test(headers.host ?? '')
 
-const PLACE = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(:\d+)?(\/[^\s)'",;]*)?/
-/** So long a server that has named itself has time to answer with a page, in milliseconds. */
+const PLACE = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(:\d+)?([/?#][^\s)'"`,;<>\]}]*)?/g
+/** After so long without a page the creator hears what is waited for, in milliseconds. */
 const PATIENCE = 10_000
+/** The rest of a line that comes in pieces is there by then. */
+const PIECES = 300
 
 /** Starts the project's command and waits for the address that it names. That may take minutes, if it prepares files. */
 function serve(
@@ -144,30 +146,56 @@ function serve(
     }
     /** The game's own API may name an address, too, and be the first. The game is the one that has a page. */
     const ask = async (address: string) => {
+      const headers = { accept: 'text/html,*/*' }
       while (!settled) {
-        const answer = await fetch(address).catch(() => undefined)
+        const answer = await fetch(address, { headers }).catch(() => undefined)
         void answer?.body?.cancel()
-        if (answer?.ok && /html/.test(answer.headers.get('content-type') ?? '')) settle(address)
+        if (answer?.ok && /html/.test(answer.headers.get('content-type') ?? '')) {
+          // Some tools have a page as well. They name it after the game's, and it may be there sooner.
+          if (address !== [...named][0]) await sleep(1000)
+          settle(address)
+        }
         await sleep(300)
       }
     }
-    setTimeout(() => {
-      if (!named.size && !settled)
-        log('The editor waits for this command to name an address, such as http://localhost:3000.')
-    }, PATIENCE).unref()
-    const hear = (data: string) => {
-      for (const line of stripVTControlCharacters(data).split('\n')) {
-        if (!line.trim()) continue
-        said.push(line)
-        log(line)
-        const found = PLACE.exec(line)?.[0].replace(/\/\/(0\.0\.0\.0|\[::\])/, '//127.0.0.1')
-        if (settled || !found || named.has(found)) continue
+    const remind = () => {
+      if (settled) return
+      const all = [...named]
+      // Nobody here can look into those.
+      if (all.length && all.every(a => a.startsWith('https:'))) settle(all[0]!)
+      else if (all.length) log(`The editor waits for a page at ${all.join(' or ')}.`)
+      else log('The editor waits for this command to name an address, such as http://localhost:3000.')
+    }
+    setTimeout(remind, PATIENCE).unref()
+    const seek = (line: string) => {
+      for (const [place] of line.matchAll(PLACE)) {
+        const found = place.replace(/[.:!?]+$/, '').replace(/\/\/(0\.0\.0\.0|\[::\])/, '//127.0.0.1')
+        if (settled || named.has(found)) continue
         named.add(found)
         void ask(found)
-        setTimeout(settle, PATIENCE, found).unref()
+        if (named.size === 1) setTimeout(remind, PATIENCE).unref()
       }
     }
-    for (const out of [child.stdout!, child.stderr!]) out.setEncoding('utf8').on('data', hear)
+    const hear = (text: string) => {
+      const line = stripVTControlCharacters(text)
+      if (!line.trim()) return
+      said.push(line)
+      log(line)
+      seek(line)
+    }
+    for (const out of [child.stdout!, child.stderr!]) {
+      let rest = ''
+      let late: ReturnType<typeof setTimeout> | undefined
+      out.setEncoding('utf8').on('data', (data: string) => {
+        clearTimeout(late)
+        const lines = (rest + data).split('\n')
+        rest = lines.pop()!
+        for (const l of lines) hear(l)
+        // There may be no end of the line. What is there is not lost if more of it comes.
+        late = setTimeout(() => seek(stripVTControlCharacters(rest)), PIECES)
+      })
+      out.on('end', () => hear(rest))
+    }
     child.on('error', () => fail(Error(`"${file}" was not found.`)))
     child.on('close', code => {
       settled = true
@@ -253,8 +281,12 @@ export async function serveGame({
     if (running) await end(running.child)
     throw e
   })
+  if (port && at !== port)
+    log(
+      `Port ${port} is taken by something else. What this game has saved in the browser before is not there now.`,
+    )
   const first = running
-    ? running.from.pathname + running.from.search
+    ? running.from.href.slice(running.from.origin.length)
     : page === 'index.html'
       ? '/'
       : `/${encodeURI(page!)}`
@@ -297,8 +329,17 @@ const isPage = ({ headers }: IncomingMessage) => /^i?frame$/.test(String(headers
 
 type Fresh = (html: string) => string
 type Framed = () => Record<string, string>
+/** Some servers start anew when a file has changed. So often, and so many milliseconds apart, they are asked again. */
+const [TRIES, APART] = [20, 250]
 
-function relay(from: URL, request: IncomingMessage, response: ServerResponse, fresh: Fresh, framed: Framed) {
+function relay(
+  from: URL,
+  request: IncomingMessage,
+  response: ServerResponse,
+  fresh: Fresh,
+  framed: Framed,
+  tries = TRIES,
+) {
   const page = isPage(request)
   const headers = headersFor(from, request)
   // The page itself is needed whole and readable.
@@ -319,10 +360,11 @@ function relay(from: URL, request: IncomingMessage, response: ServerResponse, fr
       // What the agent has changed must not come from the browser's own store.
       if (!/immutable|no-store/.test(out['cache-control'] ?? '')) out['cache-control'] = 'no-cache'
       response.writeHead(status, out)
-      answer.pipe(response)
+      answer.on('error', () => response.destroy()).pipe(response)
       return
     }
     const parts: Buffer[] = []
+    answer.on('error', () => response.destroy())
     answer.on('data', (d: Buffer) => parts.push(d))
     answer.on('end', () => {
       for (const k of ['content-length', 'transfer-encoding', 'etag', 'x-frame-options']) delete out[k]
@@ -330,10 +372,17 @@ function relay(from: URL, request: IncomingMessage, response: ServerResponse, fr
       response.end(fresh(Buffer.concat(parts).toString('utf8')))
     })
   })
-  asked.on('error', () => {
-    if (!response.headersSent) response.writeHead(502)
-    response.end('The game’s own server does not answer.')
+  const over = () => asked.destroy()
+  asked.on('error', (e: NodeJS.ErrnoException) => {
+    response.off('close', over)
+    if (response.closed) return
+    if (e.code === 'ECONNREFUSED' && request.method === 'GET' && tries)
+      setTimeout(() => relay(from, request, response, fresh, framed, tries - 1), APART)
+    else if (response.headersSent) response.destroy()
+    else response.writeHead(502).end('The game’s own server does not answer.')
   })
+  // The page may go before it has all of it. Some servers can't do anything else until then.
+  response.on('close', over)
   request.pipe(asked)
 }
 
@@ -425,12 +474,12 @@ export function shut(server: Server): Promise<void> {
   })
 }
 
-/** Listens on a port of this computer only, or on the next free one. */
+/** Listens on a port of this computer only, or on any free one. The next one may be another game's. */
 export function listen(server: Server, port: number): Promise<number> {
   return new Promise((done, fail) => {
     const attempt = (p: number) => {
       server.once('error', (e: NodeJS.ErrnoException) => {
-        if (e.code === 'EADDRINUSE' && p && p < port + 50) attempt(p + 1)
+        if (e.code === 'EADDRINUSE' && p) attempt(0)
         else fail(e)
       })
       server.listen(p, '127.0.0.1', () => {

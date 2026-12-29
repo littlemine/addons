@@ -28,6 +28,7 @@ const MOST_READS = 4096
 
 /** In milliseconds. */
 const HAIR = 0.001
+const LOOK = 0.01
 /** A game that has not looked at its clock for so long waits for something else, such as a timer. */
 const LONG = 250
 
@@ -66,27 +67,29 @@ export class Time {
     browser.frame(this.tick)
   }
 
-  /** What the game's clock says. */
+  /** What the game's clock would say, without a trace of the question. */
+  get clock() {
+    return this.given || this.held ? this.latest : Math.max(this.latest, tidy(this.browser.now() - this.away))
+  }
+
+  /** The game asks for the time. */
   now(): number {
-    if (this.drawing())
-      return this.given || this.held
-        ? this.latest
-        : Math.max(this.latest, tidy(this.browser.now() - this.away))
+    if (this.drawing()) return (this.latest = this.clock)
     if (this.given) {
       const { step, next } = this.given
       this.given.next++
-      // A game that looks more often than it did sees time go on, so that no loop waits forever.
-      this.latest = next < step[2].length ? step[2][next]! : this.latest + 0.1
+      // A game that looks more often than it did sees time go on, so that no loop waits forever. It never goes back.
+      this.latest = next < step[2].length ? Math.max(this.latest, step[2][next]!) : this.latest + LOOK
       return this.latest
     }
-    if (!this.held) this.latest = Math.max(this.latest, tidy(this.browser.now() - this.away))
+    this.latest = this.clock
     if (this.step && this.step[2].length < MOST_READS) this.step[2].push(this.latest)
     return this.latest
   }
 
   /** Whether the game is held and does nothing. */
   get idle() {
-    return this.held && !this.step
+    return this.held && !this.step && !this.given
   }
 
   /** Whether what the game does now belongs to a frame. */
@@ -148,8 +151,18 @@ export class Time {
     if (this.held) return this.whileHeld?.()
     if (!this.frames.size) return
     this.lastFrame = Math.max(this.lastFrame, tidy(at - this.away))
+    const { step } = this
     this.open([0, this.lastFrame, []])
     this.runFrames(this.lastFrame)
+    this.close(step)
+  }
+
+  /** The scripts of a page that is still loading are part of its start, whatever comes between them. */
+  private resume(before: Step | undefined) {
+    if (before?.[0] === 3 && this.loading()) this.step = before
+  }
+  private close(before: Step | undefined) {
+    this.resume(before)
     this.after?.()
   }
 
@@ -176,11 +189,11 @@ export class Time {
 
   /** An event is about to reach the game. Returns the time that it happened at. */
   heard(event: Heard): number {
+    if (this.held) return this.latest
     const at = tidy(this.browser.now() - this.away)
     const { step } = this
     this.open([2, at, [], event])
-    // The scripts of a page that is still loading are part of its start, wherever the pointer goes meanwhile.
-    if (step?.[0] === 3 && this.loading()) this.step = step
+    this.resume(step)
     return at
   }
 
@@ -209,9 +222,10 @@ export class Time {
         const due = this.first()
         // Browsers may ring a little early. Each one is a task of its own, as in a browser.
         if (!this.held && !this.given && due && this.rings(at)) {
+          const { step } = this
           this.open([1, at, [], due[1].wait])
           this.ring(due, at)
-          this.after?.()
+          this.close(step)
         }
         this.arm()
       },
@@ -271,28 +285,25 @@ export class Time {
   repeat(step: Step, hear: (event: Heard, at: number) => void) {
     this.before?.()
     this.given = { step, next: 0 }
+    this.latest = Math.max(this.latest, step[1])
     if (this.recording) this.steps.push(step)
     if (step[0] === 0) this.runFrames((this.lastFrame = step[1]))
     else if (step[0] === 2) hear(step[3], step[1])
     else if (step[0] === 1 && this.rings(step[1], step[3])) this.ring(this.first(step[3])!, step[1])
-    this.latest = Math.max(this.latest, step[1])
     this.after?.()
   }
 
-  /** The game may ask again and again whether something is ready, and this time it takes more turns than there are on the
-   *  tape. Runs a timer that is due about then. */
-  poll(by: number) {
-    const next = this.first()
-    if (next && next[1].at <= by + 50) this.extra(next, by)
-  }
-
   /** Runs a timer that is due by then and that the tape does not have, as the edited game has brought it along. `soon`:
-   *  whether the tape has one that was set for so long just ahead. Returns whether there was one. */
-  stray(by: number, soon: (wait: number) => boolean): boolean {
-    const due = [...this.timers].filter(([, t]) => t.at <= by + 0.5 && !soon(t.wait))
+   *  whether the tape has one that was set for so long just ahead. `ahead`: how much later it may be due. Returns whether
+   *  there was one. */
+  stray(by: number, soon: (wait: number) => boolean, ahead = 0.5): boolean {
+    const due = [...this.timers].filter(([, t]) => t.at <= by + ahead && !soon(t.wait))
     const [next] = due.sort((a, b) => a[1].at - b[1].at)
-    if (next) this.extra(next, by)
-    return !!next
+    if (!next) return false
+    // One that comes before its time goes on from here.
+    next[1].at = Math.min(next[1].at, by)
+    this.extra(next, by)
+    return true
   }
 
   private extra(next: [number, Timer], by: number) {

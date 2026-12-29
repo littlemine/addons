@@ -49,13 +49,24 @@ function drop() {
 setInterval(drop, 220)
 
 const keys = {}
-addEventListener('keydown', e => (keys[e.code] = true))
+addEventListener('keydown', e => {
+  keys[e.code] = true
+  if (e.code === 'KeyR') lose()
+})
 addEventListener('keyup', e => (keys[e.code] = false))
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight
   camera.updateProjectionMatrix()
   renderer.setSize(innerWidth, innerHeight)
 })
+
+/** Every lost round is written down, and the game starts again. */
+const open = indexedDB.open('crates')
+open.onupgradeneeded = () => open.result.createObjectStore('rounds', { autoIncrement: true })
+const rounds = how => open.result.transaction('rounds', how).objectStore('rounds')
+function lose() {
+  rounds('readwrite').add({ score }).onsuccess = () => location.reload()
+}
 
 let score = 0
 let longest = 0
@@ -78,6 +89,7 @@ function loop(now) {
       if (c.fall > 1) score++
     }
   }
+  localStorage.farthest = Math.max(localStorage.hasOwnProperty('farthest') ? localStorage.farthest : 0, player.position.x)
   camera.position.set(player.position.x, 5, player.position.z + 8)
   camera.lookAt(player.position.x, 0.5, player.position.z)
   document.querySelector('#score').textContent = `${score} after ${Math.floor((Date.now() - began) / 1000)} s`
@@ -87,10 +99,12 @@ if (renderer.init) await renderer.init()
 requestAnimationFrame(loop)
 
 // For the test, which asks the game itself how it is doing.
+window.lost = () => new Promise(done => (rounds('readonly').count().onsuccess = e => done(e.target.result)))
 window.game = () => ({
   player: player.position.toArray(),
   size: player.children[0].geometry.parameters.width,
   crates: crates.map(c => c.mesh.position.toArray()),
   words: document.querySelector('#score').textContent,
   longest,
+  farthest: Number(localStorage.farthest),
 })

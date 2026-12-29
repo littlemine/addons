@@ -1,7 +1,7 @@
 // Some games choose what they draw by themselves, by where their camera stands: only the houses that it sees, or coarser
 // ones far away. From elsewhere, their last picture has holes. Such a game gets to choose again for the free camera, in
-// one more frame of its own in which hardly any time passes. Nothing is drawn in it. The first look around tries whether
-// a game chooses. One that counts frames goes on by a frame then, and by no more.
+// one more frame of its own in which hardly any time passes. Nothing is drawn in it. The first look around tries with up
+// to five such frames whether a game chooses. One that counts frames instead of time goes on by two, and by no more.
 import type { Mesh, Object3D, PerspectiveCamera } from 'three/webgpu'
 import type { FreeCamera } from './camera.ts'
 import type { Stage } from './stage.ts'

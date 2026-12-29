@@ -2,17 +2,29 @@
 // loaded again and looked at, and what went wrong goes back to the agent. However many rounds that takes, it is one wish.
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Action, type State, type Tape, type Wish, current, goesOn } from '../messages.ts'
+import {
+  type Action,
+  type Part,
+  type Start,
+  type State,
+  type Tape,
+  type Tried,
+  type Wish,
+  current,
+  goesOn,
+} from '../messages.ts'
 import { type Agent, Stopped } from './agent.ts'
 import type { Answer } from './brief.ts'
-import { look, mark, past, told } from './brief.ts'
+import { look, mark, past, told, trial } from './brief.ts'
 import { added, types, unreadable } from './check.ts'
-import { Conflict, History, save } from './history.ts'
+import { Conflict, History, type Moved, save } from './history.ts'
 
 /** So often the agent gets its own mistakes back. */
 const MENDS = 2
 /** So long after its last sign of life, in milliseconds, what changes can still be the agent's work. */
 const LATE = 60_000
+/** So many things that go wrong are told at once. */
+const TOLD = 12
 /** So many pages get a tape before the game is back. */
 const PAGES = 3
 
@@ -33,9 +45,15 @@ export interface DeskOptions {
 }
 
 type Loaded = Extract<Action, { do: 'loaded' }>
+/** What an undo has not touched. */
+const stays = ({ left }: Moved) =>
+  left.length
+    ? `${left.join(', ')} changed after this and stays as it is, as the project makes it by itself.`
+    : undefined
 const wordsOf = ({ said }: Wish) => said.findLast(s => s.by === 'creator')?.text ?? ''
 /** An error is the same one wherever the server is and in whatever line it comes up. */
-const plain = (error: string) => error.replace(/https?:\/\/[^/\s]+|\?[\w.=&%-]*|:\d+/g, '')
+const plain = (error: string) =>
+  error.replace(/https?:\/\/[^/\s]+|[\da-f]{8}-[\da-f-]{27}|\?[\w.=&%-]*|:\d+/g, '')
 const isPicture = (data: string | undefined): data is string =>
   /^data:image\/jpeg;base64,[\w+/=]+$/.test(data ?? '')
 
@@ -56,12 +74,20 @@ export class Desk {
   /** Played when the game is loaded next. */
   private tape?: Tape
   private pages = 0
+  /** What the agent wants to see after that. */
+  private play?: Part[]
   /** Files have changed that the running game does not have yet. */
   private untried = false
   /** The running game has something of the last wish in it. */
   private tried = false
-  /** What the creator saw when they said it. */
+  /** What the creator saw when they said it, or before the changed game was loaded. */
   private before?: string
+  /** The running game has nothing yet of what came of their last words. */
+  private fresh = true
+  /** They have moved on in one that has. */
+  private moved = false
+  /** What went wrong in the game after it was up. */
+  private readonly late: string[] = []
 
   constructor(options: DeskOptions) {
     const { root, home, game, name, agentName, models } = options
@@ -72,13 +98,18 @@ export class Desk {
     this.state = { project: name, game, agent: agentName, load: 0, wishes, models }
     const broken = current(this.state)
     // Only while the agent works, what changes is its work.
-    const working = broken?.stage === 'working'
-    this.history = new History(root, home, working)
+    const working = wishes.find(w => w.unkept) ?? (broken?.stage === 'working' ? broken : undefined)
+    this.history = new History(root, home, !!working)
+    if (working)
+      try {
+        // Whoever has worked here since the editor ended was not the agent.
+        this.keep(working, working.unkept ?? statSync(file).mtimeMs + LATE)
+        this.show()
+      } catch (e) {
+        console.error(`What the agent has changed could not be written down: ${(e as Error).message}`)
+      }
     // A question can wait.
     if (broken && broken.stage !== 'asking') {
-      // Whoever has worked here since the editor ended was not the agent.
-      const until = statSync(file).mtimeMs + LATE
-      if (working) broken.changes = this.history.keep(broken.id, until).changes
       broken.stage = 'failed'
       broken.doing = undefined
       broken.said.push({ by: 'agent', text: 'The editor ended in the middle of this.' })
@@ -104,52 +135,88 @@ export class Desk {
   private show(keep = true) {
     this.options.changed(this.state)
     const file = join(this.options.home, 'wishes.json')
-    if (!keep) return utimesSync(file, new Date(), new Date())
-    const wishes = this.state.wishes.map(w => ({ ...w, said: w.said.map(({ by, text }) => ({ by, text })) }))
+    const wishes = this.state.wishes.map(w => ({
+      ...w,
+      said: w.said.map(s => ({ ...s, pictures: undefined })),
+    }))
     try {
-      save(file, wishes)
+      if (keep) save(file, wishes)
+      else utimesSync(file, new Date(), new Date())
     } catch (e) {
       // A full disk. The work itself can go on.
       console.error(`What was said could not be written down: ${(e as Error).message}`)
     }
   }
 
+  /** What is new in the project is this wish's. Returns whether anything is. */
+  private keep(wish: Wish, until?: number): boolean {
+    // If the disk is full, this has to be done before anything else happens to the files. What others do until then is
+    // theirs.
+    wish.unkept = until ?? Date.now() + 1
+    const { changes, more } = this.history.keep(wish.id, until)
+    wish.unkept = undefined
+    wish.changes = changes
+    return more
+  }
+
   /** The game has to be loaded again, as its files are others now. */
-  private reload() {
+  private reload(play?: Part[]) {
     this.untried = false
+    this.late.length = 0
+    this.play = play
     this.state.load++
   }
 
   /** What the game's page is to play. Vite loads a page again on its way when a package is new to it, so it can take
-   *  more than one. */
-  tapeForPage(): Tape | undefined {
+   *  more than one. A game that loads itself again on every tape would do so forever. */
+  forPage(): Pick<Start, 'tape' | 'play'> {
     if (current(this.state)) this.tried = true
-    return this.pages++ < PAGES ? this.tape : undefined
+    const { tape, play } = this
+    return this.pages++ < PAGES ? { tape, play } : {}
   }
 
   async act(action: Action): Promise<string | undefined> {
     const wish = current(this.state)
+    const unkept = this.state.wishes.find(w => w.unkept)
+    if (unkept && !wish && ['say', 'undo', 'redo'].includes(action.do))
+      try {
+        this.keep(unkept, unkept.unkept)
+        this.show()
+      } catch (e) {
+        return `What the agent has changed could not be written down: ${(e as Error).message}`
+      }
     if (action.do === 'loaded') {
       if (action.load !== this.state.load) return
-      this.tape = undefined
-      if (this.loaded) this.loaded(action)
-      // The game as it was before the wish.
-      else if (!this.tried && (wish || !this.leftBroken))
+      this.tape = this.play = undefined
+      if (this.loaded) {
+        this.loaded(action)
+        this.loaded = undefined
+      }
+      // The game as it was before the wish. It may fetch a file only now that the agent has changed already.
+      else if (!this.tried && (wish ? !wish.changes.length && this.history.still : !this.leftBroken))
         for (const e of action.errors) this.known.add(plain(e))
       // Some things only go wrong when the creator plays on. They may say something about it next.
-      else if (!wish || wish.stage === 'asking')
-        for (const e of this.strange(action.errors)) {
-          const line = `The game has said this since your last change: ${e}`
-          if (!this.news.includes(line)) this.news.push(line)
-        }
+      else if (!wish || wish.stage === 'asking') this.hear(this.strange(action.errors))
+      // While the agent looks at the result.
+      else {
+        const known = [...(wish.open ?? []), ...this.late].map(plain)
+        this.late.push(...this.strange(action.errors, wish.id).filter(e => !known.includes(plain(e))))
+        this.late.splice(TOLD)
+      }
+      // What comes up from now on may be an earlier wish's.
+      this.tried ||= !wish && this.changed
     } else if (action.do === 'tape') {
       this.tape = action.tape
       this.pages = 0
       // The creator may have played on since they said it. What they see when the game goes is what the changed one has
       // to be held against.
-      if (isPicture(action.picture)) this.before = action.picture
+      if (isPicture(action.picture)) {
+        this.before = action.picture
+        this.moved = !this.fresh
+      }
     } else if (action.do === 'stop') await this.stop()
     else if (action.do === 'say') {
+      if (action.to !== undefined && action.to !== wish?.id) return 'That question is over.'
       if (wish && wish.stage !== 'asking') return 'The agent is still at work.'
       if (!action.text.trim() && !action.pins.length) return 'Say what you want.'
       this.going = this.say(action, wish ?? (action.on ? goesOn(this.state) : undefined)).catch(e =>
@@ -161,35 +228,61 @@ export class Desk {
     }
   }
 
-  /** The errors that the game did not always have. */
-  private strange(errors: string[]) {
+  /** The agent is told with whatever it hears next. */
+  private hear(errors: string[]) {
+    const lines = errors.map(e => `The game said this as the creator played on: ${e}`)
+    for (const l of lines) if (this.news.length < TOLD && !this.news.includes(l)) this.news.push(l)
+  }
+
+  /** The errors that the game did not always have. Those that an earlier wish has left belong to that one. `id`: of the
+   *  wish that they came with. */
+  private strange(errors: string[], id = Infinity) {
+    const earlier = this.state.wishes.filter(w => w.id < id && !w.undone).flatMap(w => w.open ?? [])
+    const old = new Set([...this.known, ...earlier.map(plain)])
     return errors
       .map(e => String(e).slice(0, 600))
-      .filter(e => !this.known.has(plain(e)))
+      .filter(e => !old.has(plain(e)))
       .slice(0, 6)
   }
   /** Whether all that is still wrong with it was wrong before. */
-  private fine({ open = [] }: Wish) {
-    return !this.strange(open).length
+  private fine({ id, open = [] }: Wish) {
+    return !this.strange(open, id).length
   }
-  /** What the last wish has left broken is not how the game always was. */
+  /** What a wish has left broken is not how the game always was. */
   private get leftBroken() {
-    const last = this.state.wishes.at(-1)
-    return !!last && !last.undone && (!this.fine(last) || last.stage === 'failed')
+    const there = this.state.wishes.filter(w => !w.undone && w.changes.length > 0)
+    return there.some(w => !this.fine(w)) || there.at(-1)?.stage === 'failed'
+  }
+
+  private get changed() {
+    return this.state.wishes.some(w => !w.undone && w.changes.length > 0)
   }
 
   private step(way: 'undo' | 'redo', id: number): string | undefined {
     const wish = this.state.wishes.find(w => w.id === id)
     if (!wish || !(wish.changes.length || wish.finished) || wish.undone === (way === 'undo')) return
     // Of a wish that was finished, went on and came to nothing, only what came last.
-    const half = way === 'undo' && wish.finished
+    const half = way === 'undo' && !!wish.finished
+    const later = this.state.wishes.filter(w => w.id > id && !w.undone).map(w => w.id)
+    let went: Moved
     try {
-      const later = this.state.wishes.filter(w => w.id > id && !w.undone).map(w => w.id)
-      if (half) this.restore(wish)
-      else this.history[way](id, later)
+      went = half ? this.restore(wish, later) : this.history[way](id, later)
     } catch (e) {
-      if (!(e instanceof Conflict)) throw e
-      return `Not possible any more: ${e.paths.join(', ')} changed after this. Undo what came later first.`
+      if (!(e instanceof Conflict)) {
+        // A full disk, or a locked file. What there is of the change can still be taken back.
+        wish.undone = false
+        this.show()
+        throw e
+      }
+      const paths = e.paths.join(', ')
+      return way === 'undo'
+        ? `Not possible any more: ${paths} changed after this. Undo what came later first.`
+        : `Not possible now: ${paths} changed meanwhile. Undo or bring back what else has changed there first.`
+    }
+    const left = stays(went)
+    if (left && !went.moved) {
+      this.show()
+      return left
     }
     const what = half ? wordsOf(wish) : wish.said[0]!.text
     if (!half) wish.undone = way === 'undo'
@@ -197,9 +290,11 @@ export class Desk {
       `The creator has ${way === 'undo' ? 'taken back' : 'brought back'} what you had changed for this: "${what}"`,
     )
     this.reload()
-    this.tried = half || way === 'redo'
+    // What another wish has built on this can be broken now.
+    this.tried = this.changed
     this.typesBefore = this.types()
     this.show()
+    return left
   }
 
   private async stop() {
@@ -209,14 +304,15 @@ export class Desk {
     this.halt.abort()
     await this.options.agent.stop()
     this.loaded?.()
+    this.loaded = undefined
     await this.going
   }
 
   /** The wish is again what it was when the agent had finished it the last time. */
-  private restore(wish: Wish): number {
-    const { changes, moved } = this.history.back(wish.id)
-    Object.assign(wish, { changes, stage: 'done', open: undefined, finished: undefined })
-    return moved
+  private restore(wish: Wish, later?: number[]): Moved {
+    const { changes, ...went } = this.history.back(wish.id, later)
+    Object.assign(wish, { changes, stage: 'done', open: wish.finished?.open, finished: undefined })
+    return went
   }
 
   /** What there is of a stopped change is taken back. It can still be brought back. If the wish was finished before, it
@@ -226,26 +322,30 @@ export class Desk {
     wish.doing = undefined
     this.halt = new AbortController()
     let news = `The creator has dropped this: "${wordsOf(wish)}". Do nothing more for it.`
+    let went: Moved = { moved: 0, left: [] }
     try {
-      let moved = 0
+      let text = ''
       if (wish.finished) {
-        moved = this.restore(wish)
-        wish.said.push({ by: 'agent', text: 'Stopped. It is as it was before you went on with it.' })
+        went = this.restore(wish)
+        text = 'Stopped. It is as it was before you went on with it. '
       } else if (wish.changes.length) {
-        moved = this.history.undo(wish.id)
+        went = this.history.undo(wish.id)
         wish.undone = true
+        wish.open = undefined
+        this.tried = this.changed
       }
-      if (moved) {
-        news += ' What you had changed for it is taken back.'
-        this.reload()
-      }
+      text += stays(went) ?? ''
+      if (text) wish.said.push({ by: 'agent', text: text.trim() })
+      if (went.moved) news += ' What you had changed for it is taken back.'
     } catch (e) {
       if (!(e instanceof Conflict)) throw e
       wish.open = [`${e.paths.join(', ')} changed meanwhile, so nothing was taken back.`]
       news += ' What you had changed is still there.'
     }
+    // It may be played on for the agent just now.
+    if (went.moved || this.untried || this.play) this.reload()
     this.news.push(news)
-    this.typesBefore = this.types()
+    if (this.fine(wish)) this.typesBefore = this.types()
     this.show()
   }
 
@@ -267,11 +367,14 @@ export class Desk {
     this.before = isPicture(pack?.picture) ? pack.picture : undefined
     const said = { by: 'creator' as const, text, pictures: pictures.slice(0, 4) }
     const asked = known?.stage === 'asking'
-    const finished = known?.stage === 'done' && this.fine(known)
+    const over = known?.stage === 'done'
+    const finished = over && this.fine(known)
     const left = !known && this.leftBroken
     const heard = !!known && this.heard.has(known.id)
     if (this.stopping) this.halt = new AbortController()
-    if (!asked) this.tried = !!known
+    this.fresh = true
+    this.moved = false
+    if (!asked) this.tried = !!known || this.changed
     // What broke off has to work in the game before it counts as finished, even if the agent has no more to do for it.
     if (!known) this.untried = false
     else if (asked ? !heard : !finished) this.untried = known.changes.length > 0
@@ -293,9 +396,9 @@ export class Desk {
     wish.doing = 'Looking at the game'
     wish.marks = Math.max(wish.marks ?? 0, ...pins.map(p => Number(p.n) || 0))
     try {
-      if (finished) {
+      if (over) {
         this.history.mark(wish.id)
-        wish.finished = true
+        wish.finished = { open: wish.open }
       }
       this.show()
       const others = this.others()
@@ -327,6 +430,7 @@ export class Desk {
     earlier: string[],
   ): Promise<string> {
     const { options } = this
+    this.hear(this.late.splice(0))
     const models: string[] = []
     mkdirSync(options.work, { recursive: true })
     for (const [n, data] of Object.entries((options.models && pack?.models) || {})) {
@@ -340,13 +444,10 @@ export class Desk {
     for (const address of new Set(pins.flatMap(p => p.things.flatMap(t => t.made))))
       places.set(address, await options.source(address).catch(() => undefined))
     const lines = (made: string[]) => [...new Set(made.flatMap(a => places.get(a) ?? []))].slice(0, 4)
-    return told(
-      text,
-      pins.map(p => mark(p, lines)),
-      pack?.moment,
-      [...this.news, ...earlier],
-      models,
-    )
+    const marks = pins.map(p => mark(p, lines))
+    wish.said.at(-1)!.marks = marks
+    this.show()
+    return told(text, marks, pack?.moment, [...this.news, ...earlier], models)
   }
 
   private async carry(wish: Wish, message: string, pictures: string[]) {
@@ -354,7 +455,10 @@ export class Desk {
     let [text, sent] = [message, pictures]
     // What the agent has not heard, as it could not be started or broke off, is told again.
     let news = this.news.length
+    /** It has seen what came of its change. */
     let looked = false
+    /** What the game says without any change for this wish. */
+    let old: string[] = []
     let say = ''
     for (let mend = 0; ; ) {
       if (this.stopping) throw new Stopped()
@@ -368,12 +472,10 @@ export class Desk {
           },
         )
       } finally {
-        const { changes, more } = history.keep(wish.id)
-        wish.changes = changes
+        const more = this.keep(wish)
         this.untried ||= more
       }
       this.news.splice(0, news)
-      news = 0
       this.heard.add(wish.id)
       if (this.stopping) throw new Stopped()
       wish.doing = undefined
@@ -386,27 +488,42 @@ export class Desk {
         return
       }
       say = answer.say
-      // The game that runs is the one that it leaves. If something is wrong with that and it changes nothing, it says
-      // that this was there before.
-      if (!this.untried) {
-        for (const e of wish.open ?? []) this.known.add(plain(e))
-        break
-      }
-      const { wrong, picture, ...way } = await this.attempt(wish)
+      // The first look at a change is free. Each one more counts as something to mend.
+      const first = this.untried && !looked
+      const left = first || mend < MENDS
+      const play = left ? answer.play : undefined
+      const late = this.late.splice(0)
+      // Without a change it may want to see how the game is now, or try the same with better keys.
+      const load = this.untried || !!play
+      if (!load && !late.length) break
+      const { wrong, picture, tried, ...way } = load
+        ? await this.attempt(wish, play)
+        : { wrong: [...(wish.open ?? []), ...late] }
       if (this.stopping) throw new Stopped()
       this.others()
+      this.hear(late.filter(e => !wrong.includes(e)))
       wish.open = wrong.length ? wrong : undefined
-      if (wrong.length && mend < MENDS) {
+      if (load && !wish.changes.length) old = wrong.map(plain)
+      const bad = wrong.some(e => !old.includes(plain(e)))
+      const views = tried?.flatMap(t => t.picture ?? []) ?? []
+      const both = picture && this.before ? [this.before, picture] : []
+      const more = { tried, asked: play, changed: wish.changes.length > 0, moved: this.moved }
+      if (bad && mend < MENDS) {
         mend++
         wish.doing = 'Mending what did not work'
-        text = `Something went wrong after your change:\n${wrong.join('\n')}\nFind the cause and mend it. If it was there before your change, say so and leave it.`
-        sent = []
-      } else if (!wrong.length && picture && this.before && !looked) {
-        looked = true
+        text = `Something went wrong after your change:\n${wrong.join('\n')}\nFind the cause and mend it. If it was there before your change, say so and leave it.${tried?.length ? `\n${trial({ ...more, tried, first: 1 })}` : ''}`
+        sent = views
+      } else if (!bad && left && (play || way.lost || (first && both.length))) {
+        if (first) looked = true
+        else mend++
         wish.doing = 'Looking at the result'
-        text = look(way)
-        sent = [this.before, picture]
+        text = look({ ...way, ...more, pictures: both.length, last: mend === MENDS })
+        if (wrong.length)
+          text = `The game says this, and did so before you changed anything for this wish:\n${wrong.join('\n')}\n${text}`
+        sent = [...both, ...views]
       } else break
+      text = [...this.news, text].join('\n')
+      news = this.news.length
       wish.stage = 'working'
       this.show()
     }
@@ -420,30 +537,48 @@ export class Desk {
     this.show()
   }
 
-  /** Loads the changed game. Returns whatever is wrong now and was not before, and what it looks like. */
+  /** Loads the changed game. Returns whatever is wrong now and was not before, and what it looks like. `play`: what is to
+   *  be tried in it. */
   private async attempt(
     wish: Wish,
-  ): Promise<{ wrong: string[] } & Partial<Omit<Loaded, 'do' | 'load' | 'errors'>>> {
+    play?: Part[],
+  ): Promise<{ wrong: string[]; lost?: boolean } & Partial<Omit<Loaded, 'do' | 'load' | 'errors'>>> {
     const { root } = this.options
     const broken = await unreadable(root, wish.changes)
     if (broken.length || this.stopping) return { wrong: broken }
     wish.stage = 'trying'
-    this.reload()
+    this.reload(play)
     const seen = new Promise<Loaded | undefined>(done => (this.loaded = done))
     this.show()
     // However long that takes. The creator may be somewhere else, and the game waits for them.
     const [loaded, before, now = []] = await Promise.all([seen, this.typesBefore, this.types()])
-    this.loaded = undefined
+    this.fresh = false
     const { errors = [], picture, off, missed, words } = loaded ?? {}
     // Without anything to hold them against, those in the files that it has changed are its own.
     const own = now.filter(e => wish.changes.some(({ path }) => e.startsWith(`${path}(`)))
-    const wrong = [...new Set([...this.strange(errors), ...(before ? added(before, now) : own).slice(0, 12)])]
-    return { wrong, picture: isPicture(picture) ? picture : undefined, off, missed, words }
+    const wrong = [
+      ...new Set([...this.strange(errors, wish.id), ...(before ? added(before, now) : own).slice(0, 12)]),
+    ]
+    const shown = (p?: string) => (isPicture(p) ? p : undefined)
+    // The game's page has written this.
+    const tried = loaded?.tried
+      ?.slice(0, play?.length)
+      .map((t): Tried => ({ ...t, picture: shown(t.picture) }))
+    // Only a page that has played a tape says how much it has missed. Without a tape, nothing can be tried.
+    const lost = off === undefined && (missed !== undefined || !!play)
+    // What an earlier wish had left wrong and is gone now is mended. If it comes again, it is not that one's.
+    if (loaded && !lost)
+      for (const w of this.state.wishes)
+        if (w !== wish && w.open) {
+          const still = w.open.filter(e => [...errors, ...now].some(n => plain(n) === plain(e)))
+          w.open = still.length ? still : undefined
+        }
+    return { wrong, picture: shown(picture), off, missed, lost, words, tried: play && (tried ?? []) }
   }
 
-  /** What is not finished is taken back, as if the creator had stopped it. */
+  /** What is not finished is taken back, as if the creator had stopped it. A question can wait. */
   async close() {
-    await this.stop()
+    if (current(this.state)?.stage !== 'asking') await this.stop()
     this.halt.abort()
     await this.options.agent.stop()
   }

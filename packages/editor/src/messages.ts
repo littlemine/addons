@@ -67,6 +67,9 @@ export interface Heard {
   init: Record<string, unknown>
   value?: string
 }
+/** How many objects had been put into scenes, how many random numbers drawn, and in how many places the game listened for
+ *  a hand. */
+export type Signs = [objects: number, chances: number, ears: number]
 /** Everything that is needed to play the same minutes again. */
 export interface Tape {
   /** The address that it began at, on the game's own site. */
@@ -75,17 +78,40 @@ export interface Tape {
   epoch: number
   store: [local: Record<string, string>, session: Record<string, string>]
   steps: Step[]
-  /** How many objects had been put into scenes, how many random numbers drawn, and in how many places the game listened
-   *  for a hand, before a step. */
-  signs: [step: number, objects: number, chances: number, ears: number][]
+  /** Before a step. */
+  signs: [step: number, ...Signs][]
+  /** When the page's scripts had run. */
+  begun?: Signs
   /** Where the creator was when the tape ended. */
   end?: { time?: number; game?: number[]; free?: number[]; zoom?: number }
 }
 
-/** What the page's script is started with. */
+/** A few seconds of play that the agent has asked for: these keys are down, by their codes. `Mouse` is the left button in
+ *  the middle of the window. */
+export interface Part {
+  keys: string[]
+  seconds: number
+}
+/** Where a camera is and which way it looks. */
+export interface Stand {
+  at: Triple
+  ahead: Triple
+}
+/** What came of a part: the game's own camera at its beginning and its end, how far that got from where it began, and what
+ *  the page shows at the end. */
+export interface Tried extends Part {
+  from?: Stand
+  to?: Stand
+  far: number
+  picture?: string
+  words: string
+}
+
+/** What the page's script is started with. `play`: what is to be tried at the end of the tape. */
 export interface Start {
   editor: string
   tape?: Tape
+  play?: Part[]
 }
 
 export type ToGame =
@@ -111,11 +137,14 @@ export type FromGame =
   | { is: 'pin'; pin: Pin; picture?: string }
   /** Where the marks are on the window, as far as they are in sight. */
   | { is: 'marks'; pins: { n: number; x: number; y: number }[] }
-  | { is: 'pack'; pack: Pack }
+  /** `whole`: a tape was asked for. */
+  | { is: 'pack'; pack: Pack; whole: boolean }
   | { is: 'returning'; part: number }
   /** The reloaded game stands at the end of its tape. `off`: how far its camera is from where it was. `missed`: how often
-   *  the creator had clicked or typed on something that is not there now. */
-  | { is: 'back'; off?: number; missed: number }
+   *  the creator had clicked or typed on something that is not there now. `trial`: what the page showed there, and then
+   *  what the agent wanted to try was played. That game is not the creator's any more. */
+  | { is: 'back'; off?: number; missed: number; trial?: { picture?: string; words: string; tried: Tried[] } }
+  | { is: 'trying' }
   | { is: 'error'; text: string }
 
 export type Stage = 'working' | 'asking' | 'trying' | 'done' | 'stopped' | 'failed'
@@ -127,6 +156,8 @@ export interface Said {
   by: 'creator' | 'agent'
   text: string
   pictures?: string[]
+  /** What was found where they had clicked, in words. */
+  marks?: string[]
 }
 /** One wish of the creator, however many questions and answers it takes. It is undone as one. */
 export interface Wish {
@@ -136,7 +167,7 @@ export interface Wish {
   /** What the agent does right now. */
   doing?: string
   /** How the agent wants its question answered. */
-  wants?: 'place' | 'words' | 'choice'
+  wants?: 'place' | 'words'
   choices?: string[]
   changes: Change[]
   undone: boolean
@@ -144,8 +175,10 @@ export interface Wish {
   marks?: number
   /** What is still wrong with it. */
   open?: string[]
-  /** It was finished once and goes on. Until that is finished too, a step back leads there. */
-  finished?: boolean
+  /** It was finished once and goes on. Until that is finished too, a step back leads there, with what was still wrong. */
+  finished?: Pick<Wish, 'open'>
+  /** What the agent had changed by this time could not be written down yet. */
+  unkept?: number
 }
 export interface State {
   project: string
@@ -158,14 +191,22 @@ export interface State {
 }
 
 export type Action =
-  /** `on`: it goes on with the last wish. */
-  | { do: 'say'; text: string; pins: Pin[]; pictures: string[]; pack?: Omit<Pack, 'tape'>; on?: boolean }
+  /** `to`: the wish that has asked. `on`: it goes on with the last wish. */
+  | {
+      do: 'say'
+      to?: number
+      text: string
+      pins: Pin[]
+      pictures: string[]
+      pack?: Omit<Pack, 'tape'>
+      on?: boolean
+    }
   | { do: 'stop' }
   | { do: 'undo'; id: number }
   | { do: 'redo'; id: number }
   /** `picture`: what the creator saw where it ends. */
   | { do: 'tape'; tape?: Tape; picture?: string }
-  /** The game of this load is up. `off` and `missed`: as in `back`. `picture`, `words`: what it shows there. */
+  /** The game of this load is up. `off`, `missed`, `tried`: as in `back`. `picture`, `words`: what it shows there. */
   | {
       do: 'loaded'
       load: number
@@ -174,6 +215,7 @@ export type Action =
       missed?: number
       picture?: string
       words?: string
+      tried?: Tried[]
     }
 
 /** A camera that is further away than this from where it was, in the game's units, is somewhere else. */

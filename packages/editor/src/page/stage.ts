@@ -342,6 +342,8 @@ export class Stage {
         const untold = c.put()
         try {
           this.within(c.run)
+        } catch {
+          // What can't be drawn has said so in the game's own frame.
         } finally {
           untold?.()
         }

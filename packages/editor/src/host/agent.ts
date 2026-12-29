@@ -3,7 +3,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { ANSWER, type Answer } from './brief.ts'
+import type { Part } from '../messages.ts'
+import { ANSWER, type Answer, PARTS, SECONDS } from './brief.ts'
 import type { Setup } from './setup.ts'
 
 export interface Turn {
@@ -73,13 +74,26 @@ function read(child: ChildProcess, line: (m: Line) => void): () => string {
   return () => errors.trim().split('\n').at(-1) ?? ''
 }
 
+/** What it wants to try, as far as there is time for it. */
+function partsOf(play: unknown): Part[] {
+  let left = SECONDS
+  return (Array.isArray(play) ? (play as Partial<Part>[]) : []).slice(0, PARTS).flatMap(p => {
+    const seconds = Math.max(0, Math.min(left, Number(p?.seconds) || 0))
+    left -= seconds
+    const keys = Array.isArray(p?.keys) ? p.keys.map(String).slice(0, 6) : []
+    return seconds > 0 ? [{ keys, seconds }] : []
+  })
+}
+
 /** The answer in the agreed form, however the agent has wrapped it. */
 export function answerOf(value: unknown): Answer {
   const a = (typeof value === 'string' ? JSON.parse(value) : value) as Partial<Answer>
   if (typeof a?.say !== 'string' || !['done', 'ask'].includes(a.outcome!))
     throw Error('The agent gave no usable answer.')
   const { outcome, say, wants, choices } = a as Answer
-  return outcome === 'ask' ? { outcome, say, wants, choices } : { outcome, say }
+  if (outcome === 'ask') return { outcome, say, wants, choices }
+  const play = partsOf(a.play)
+  return play.length ? { outcome, say, play } : { outcome, say }
 }
 
 /** Claude Code, `claude`. It stays between turns, so that what it has read is still there. */

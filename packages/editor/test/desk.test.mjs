@@ -9,6 +9,8 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -33,6 +35,7 @@ function setup(t, turns, result = () => ({ errors: [] }), at) {
   const heard = []
   const seen = []
   let end
+  let answers
   const agent = {
     turn({ text, pictures }) {
       heard.push(text)
@@ -40,6 +43,7 @@ function setup(t, turns, result = () => ({ errors: [] }), at) {
       const turn = turns.shift()
       return new Promise((done, fail) => {
         end = fail
+        answers = done
         const answer = turn({ write: s => writeFileSync(file, s), read: () => readFileSync(file, 'utf8') })
         if (answer) done(answer)
       })
@@ -62,7 +66,8 @@ function setup(t, turns, result = () => ({ errors: [] }), at) {
     changed(state) {
       if (state.load === load) return
       load = state.load
-      desk.tapeForPage()
+      desk.act({ do: 'tape' })
+      desk.forPage()
       const told = result(load)
       if (told) queueMicrotask(() => desk.act({ do: 'loaded', load, ...told }))
     },
@@ -76,6 +81,7 @@ function setup(t, turns, result = () => ({ errors: [] }), at) {
   const turned = async n => {
     while (heard.length < n) await new Promise(done => setTimeout(done, 2))
   }
+  desk.answer = a => answers(a)
   const files = { read: () => readFileSync(file, 'utf8'), write: s => writeFileSync(file, s) }
   return { desk, heard, seen, say, until, turned, root, home, ...files }
 }
@@ -315,8 +321,10 @@ test('a question outlives the end of the editor', async t => {
   const first = setup(t, [
     change('let size = 5\n', { outcome: 'ask', say: 'Where?', wants: 'place', choices: [] }),
   ])
-  await first.say('Bigger, and over there.')
+  const things = [{ path: ['tree'], made: [], by: 'pixel' }]
+  await first.say('Bigger, and over there.', { pins: [{ n: 1, point: [1, 2, 3], things }] })
   await first.until('asking')
+  await first.desk.close()
   const { desk, heard, say, until } = setup(
     t,
     [change('let size = 5, x = 7\n', done('It is there.'))],
@@ -327,6 +335,7 @@ test('a question outlives the end of the editor', async t => {
   await say('Here.')
   await until('done')
   assert.match(heard[0], /You: Where\?\n[\s\S]*The creator says: Here\.$/)
+  assert.match(heard[0], /Mark 1: the point \(1, 2, 3\).*tree/, 'and what they had shown')
   await desk.act({ do: 'undo', id: 1 })
   assert.equal(first.read(), 'let size = 1\n')
 })
@@ -439,7 +448,7 @@ test('the agent hears that its question is dropped', async t => {
 
 test('what was changed along with a question is tried, too', async t => {
   const { desk, heard, say, until } = setup(t, [
-    change('let size = = 2\n', { outcome: 'ask', say: 'Is that enough?', wants: 'choice', choices: ['Yes'] }),
+    change('let size = = 2\n', { outcome: 'ask', say: 'Is that enough?', wants: 'words', choices: ['Yes'] }),
     () => done('It is twice as big.'),
     change('let size = 2\n', done('It is twice as big.')),
   ])
@@ -530,6 +539,43 @@ test('the game’s page can’t choose where a model file goes', async t => {
   assert.match(heard[0], /wish-1-mark-1\.glb/)
 })
 
+test('each game keeps its own ports, and none has those of another', async t => {
+  const all = mkdtempSync(join(tmpdir(), 'editor-desk-'))
+  t.after(() => rmSync(all, { recursive: true, force: true }))
+  const at = (...path) => join(all, ...path)
+  for (const d of ['game', 'homes/one', 'homes/two']) mkdirSync(at(d), { recursive: true })
+  writeFileSync(at('game/index.html'), '<p>A game')
+  const said = []
+  const open = async () => {
+    const editor = await edit({
+      ...{ target: at('game'), home: at('homes/one'), log: l => said.push(l) },
+      setup: { agent: 'claude', programs: [] },
+      agent: { turn: async () => done(''), stop: async () => {} },
+    })
+    const url = new URL(editor.game)
+    await editor.close()
+    return Number(url.port)
+  }
+  const port = () => Number(readFileSync(at('homes/one/port'), 'utf8'))
+  await open()
+  const first = port()
+  // Another game is there with the same ones.
+  writeFileSync(at('homes/two/port'), String(first))
+  rmSync(at('homes/one/port'))
+  await open()
+  assert.equal(port(), first + 2)
+  rmSync(at('homes/two'), { recursive: true })
+  await open()
+  assert.equal(port(), first + 2, 'it stays where the browser has kept what it saves')
+  // Something else is there today.
+  const other = createServer().listen(first + 3, '127.0.0.1')
+  await once(other, 'listening')
+  said.length = 0
+  assert.notEqual(await open(), first + 3)
+  assert.match(said.join('\n'), /is taken by something else/)
+  other.close()
+})
+
 test('what the creator did by hand before they went on is still there after a stop', async t => {
   const { desk, say, until, turned, read, write } = setup(t, [
     change('let size = 2\n', done('Bigger.')),
@@ -557,8 +603,8 @@ test('an error that comes up when the creator plays on is told with their next w
     await desk.act({ do: 'loaded', load: 1, errors: ['old trouble', 'size is too large'] })
   await say('More.')
   await until('done')
-  assert.equal(heard[1].match(/since your last change/g).length, 1)
-  assert.match(heard[1], /since your last change: size is too large\n/)
+  assert.equal(heard[1].match(/as the creator played on/g).length, 1)
+  assert.match(heard[1], /said this as the creator played on: size is too large\n/)
   assert.doesNotMatch(heard[1], /old trouble/)
 })
 
@@ -576,4 +622,342 @@ test('what a later wish has built on is taken back after it', async t => {
   assert.match(await desk.act({ do: 'undo', id: 1 }), /game\.js changed after this\. Undo what came later/)
   for (const id of [3, 2, 1]) assert.equal(await desk.act({ do: 'undo', id }), undefined)
   assert.equal(read(), 'let size = 1\n')
+})
+
+/** What the page tells of a trial. */
+const tried = (keys, far, more) => ({
+  ...{ keys, seconds: 2, far, words: 'Speed 3', picture: picture(`with ${keys}`) },
+  ...{ from: { at: [0, 1, 0], ahead: [0, 0, -1] }, to: { at: [far, 1, 0], ahead: [0, 0, -1] } },
+  ...more,
+})
+const pack = { picture: picture('before'), models: {} }
+
+test('the agent sees its change in play, may mend it and tries again', async t => {
+  const play = [{ keys: ['KeyS'], seconds: 2 }]
+  const plays = []
+  const { desk, heard, seen, say, until, read } = setup(
+    t,
+    [
+      change('let size = 2\n', { ...done('It comes free.'), play }),
+      change('let size = 3\n', { ...done('It comes free now.'), play }),
+      () => ({ ...done('With another key, too.'), play: [{ keys: ['KeyW'], seconds: 2 }] }),
+      () => ({ ...done('It comes free now.'), play }),
+    ],
+    load => ({ errors: [], picture: picture(`after ${load}`), tried: [tried(['KeyS'], load - 1)] }),
+  )
+  const { forPage } = desk
+  desk.forPage = function () {
+    const page = forPage.call(this)
+    plays.push(page.play)
+    assert.equal(forPage.call(this).play, page.play, 'Vite may load the page once more on its way')
+    return page
+  }
+  await say('It is stuck.', { pack })
+  const wish = await until('done')
+  assert.match(heard[1], /KeyS down for 2 s, picture 3\. The camera is at \(0, 1, 0\).*Speed 3/)
+  assert.match(heard[1], /you can give "play"/)
+  assert.match(heard[2], /That is 1 from where it was/)
+  assert.match(heard[3], /There are no more trials/)
+  assert.deepEqual(seen[1], ['before', 'after 1', 'with KeyS'])
+  assert.deepEqual([heard.length, plays.length, read()], [4, 3, 'let size = 3\n'])
+  assert.deepEqual([wish.said.at(-1).text, wish.stage], ['It comes free now.', 'done'])
+})
+
+test('what goes wrong while the agent tries its change comes back with what it saw', async t => {
+  const play = [{ keys: ['Space'], seconds: 1 }]
+  const { heard, seen, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', { ...done('It jumps.'), play }),
+      change('let size = 3\n', { ...done('It jumps.'), play }),
+      () => done('It jumps.'),
+    ],
+    load => ({
+      errors: load === 1 ? ['jump is not defined'] : [],
+      picture: picture(`after ${load}`),
+      tried: load === 1 ? [tried(['Space'], 0)] : [],
+    }),
+  )
+  await say('Let me jump.', { pack })
+  assert.equal((await until('done')).open, undefined)
+  assert.match(heard[1], /jump is not defined[\s\S]*Space down for 2 s, picture 1/)
+  assert.deepEqual(seen[1], ['with Space'])
+  assert.match(heard[2], /could not be played/)
+})
+
+test('a trial tells the agent something even if there is no picture, or the game did not get there', async t => {
+  const play = [{ keys: ['KeyS'], seconds: 2 }]
+  const results = [
+    { errors: [], off: 0, tried: [tried(['KeyS'], 4, { picture: undefined })] },
+    { errors: [], missed: 0, picture: picture('stuck') },
+  ]
+  const { heard, seen, say, until, desk } = setup(
+    t,
+    [
+      () => ({ ...done('It is stuck here.'), play }),
+      change('let size = 2\n', { ...done('It comes free.'), play }),
+      () => done('It comes free.'),
+    ],
+    load => results[load - 1],
+  )
+  await say('It is stuck.', { pack })
+  await until('done')
+  assert.match(
+    heard[1],
+    /as it was, as you have changed nothing yet.*There is no picture of it[\s\S]*KeyS down for 2 s\./,
+  )
+  assert.deepEqual(seen[1], [])
+  assert.match(heard[2], /did not get to the moment[\s\S]*could not be played/)
+  assert.deepEqual(seen[2], ['before', 'stuck'])
+  assert.equal(desk.state.load, 2)
+})
+
+test('an error that asks for another trial is still the agent’s', async t => {
+  const play = [{ keys: ['KeyS'], seconds: 2 }]
+  const { heard, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', { ...done('Bigger.'), play }),
+      () => ({ ...done('Let me see.'), play }),
+      () => done('I can’t mend it.'),
+    ],
+    () => ({ errors: ['jump is not defined'], tried: [tried(['KeyS'], 1)] }),
+  )
+  await say('Bigger.', { pack })
+  assert.deepEqual((await until('done')).open, ['jump is not defined'])
+  for (const text of heard.slice(1)) assert.match(text, /jump is not defined/)
+  assert.equal(heard.length, 3)
+})
+
+test('errors that come up while the agent looks at the result go to it, too', async t => {
+  const { desk, heard, say, until, turned } = setup(
+    t,
+    [change('let size = 2\n', done('Bigger.')), () => undefined, change('let size = 3\n', done('Bigger.'))],
+    load => ({ errors: [], picture: picture(`after ${load}`) }),
+  )
+  await say('Bigger.', { pack })
+  await turned(2)
+  const { load } = desk.state
+  for (let i = 0; i < 2; i++) await desk.act({ do: 'loaded', load, errors: ['jump is not defined'] })
+  desk.answer(done('Bigger.'))
+  await turned(3)
+  assert.equal(heard[2].match(/jump is not defined/g).length, 1)
+  assert.equal((await until('done')).open, undefined)
+})
+
+test('the agent hears when the creator has moved on in the changed game', async t => {
+  const play = [{ keys: ['KeyS'], seconds: 2 }]
+  const { desk, heard, seen, say, until, turned } = setup(
+    t,
+    [change('let size = 2\n', done('Bigger.')), () => undefined, () => done('Bigger.')],
+    load => ({ errors: [], picture: picture(`after ${load}`), tried: [tried(['KeyS'], 1)] }),
+  )
+  await say('Bigger.', { pack })
+  await turned(2)
+  assert.doesNotMatch(heard[1], /has moved on/)
+  await desk.act({ do: 'tape', picture: picture('elsewhere') })
+  desk.answer({ ...done('Bigger.'), play })
+  await until('done')
+  assert.match(heard[2], /before this last try. The creator has moved on/)
+  assert.deepEqual(seen[2].slice(0, 2), ['elsewhere', 'after 2'])
+})
+
+test('what an undo breaks in another wish is not how the game always was', async t => {
+  const { desk, root, heard, say, until } = setup(t, [
+    ({ write }) => {
+      write('import "./red.js"\n')
+      return done('Red.')
+    },
+    change('let size = 2\n', done('Bigger.')),
+    () => done('Yes.'),
+  ])
+  writeFileSync(join(root, 'red.js'), '')
+  for (const text of ['Red.', 'Bigger.']) {
+    await say(text)
+    await until('done')
+  }
+  await desk.act({ do: 'undo', id: 2 })
+  await desk.act({ do: 'loaded', load: desk.state.load, errors: ['red.js is not there'] })
+  await say('Well?')
+  await until('done')
+  assert.match(heard[2], /as the creator played on: red\.js is not there/)
+})
+
+test('what a full disk did not let the editor write down is written down before anything else happens', async t => {
+  const { desk, say, until, read, home, root } = setup(t, [change('let size = 2\n', done('Bigger.'))])
+  const { history } = desk
+  const { keep } = history
+  history.keep = () => {
+    throw Error('ENOSPC: no space left on device')
+  }
+  await say('Bigger.')
+  const wish = await until('failed')
+  assert.match(wish.said.at(-1).text, /no space left/)
+  assert.match(await desk.act({ do: 'undo', id: 1 }), /could not be written down: ENOSPC/)
+  assert.equal(await say('More.', { on: true }), await desk.act({ do: 'undo', id: 1 }))
+  // Also by the next editor, if this one ends.
+  assert.ok(JSON.parse(readFileSync(join(home, 'wishes.json'), 'utf8'))[0].unkept > Date.now() - 60e3)
+  await new Promise(done => setTimeout(done, 20))
+  writeFileSync(join(root, 'mine.js'), 'let mine\n')
+  history.keep = keep
+  assert.equal(await desk.act({ do: 'undo', id: 1 }), undefined)
+  assert.equal(read(), 'let size = 1\n')
+  assert.equal(readFileSync(join(root, 'mine.js'), 'utf8'), 'let mine\n', 'made since, by somebody else')
+})
+
+test('a look at how the game is now does not take the place of the look at the change', async t => {
+  const play = [{ keys: ['KeyS'], seconds: 2 }]
+  const { heard, say, until } = setup(
+    t,
+    [
+      () => ({ ...done('It is stuck here.'), play }),
+      change('let size = 2\n', done('It comes free.')),
+      () => done('It comes free.'),
+    ],
+    load =>
+      [
+        { errors: [], off: 0, tried: [tried(['KeyS'], 0)] },
+        { errors: [], missed: 0 },
+      ][load - 1],
+  )
+  await say('It is stuck.', { pack })
+  await until('done')
+  assert.match(heard[2], /with your change, but it did not get to the moment/)
+})
+
+test('the agent stops playing when the creator says so, even if it has changed nothing', async t => {
+  const play = [{ keys: ['KeyS'], seconds: 8 }]
+  const { desk, say, until } = setup(t, [() => ({ ...done('Let me see.'), play })], () => undefined)
+  await say('It is stuck.', { pack })
+  await until('trying')
+  await desk.act({ do: 'stop' })
+  assert.equal(desk.state.load, 2, 'the page that plays goes')
+  assert.equal(desk.forPage().play, undefined)
+})
+
+test('what the game says while the agent looks is not lost when it goes on', async t => {
+  const { desk, heard, say, until, turned } = setup(
+    t,
+    [change('let size = 2\n', done('Bigger.')), () => undefined, () => done('Bigger.')],
+    load => ({ errors: [], picture: picture(`after ${load}`), tried: [tried(['KeyS'], 1)] }),
+  )
+  await say('Bigger.', { pack })
+  await turned(2)
+  await desk.act({ do: 'loaded', load: desk.state.load, errors: ['jump is not defined'] })
+  desk.answer({ ...done('Bigger.'), play: [{ keys: ['KeyS'], seconds: 2 }] })
+  await until('done')
+  assert.match(heard[2], /as the creator played on: jump is not defined/)
+})
+
+test('an error that was mended and comes again is the new wish’s', async t => {
+  const wrong = [1, 2, 3, 5]
+  const { heard, say, until } = setup(
+    t,
+    [
+      ...[2, 3, 4].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
+      change('let size = 5\n', done('Mended.')),
+      change('let size = 6\n', done('Bigger.')),
+      change('let size = 7\n', done('Bigger.')),
+    ],
+    load => ({ errors: wrong.includes(load) ? ['jump is not defined'] : [] }),
+  )
+  for (const [text, open] of [['Bigger.', ['jump is not defined']], ['Mend it.'], ['Bigger.']]) {
+    await say(text)
+    assert.deepEqual((await until('done')).open, open)
+  }
+  assert.match(heard[5], /jump is not defined/)
+  assert.equal(heard.length, 6)
+})
+
+test('a trial that could not be played, as there is no way back, is told as well', async t => {
+  const { heard, say, until, read } = setup(t, [
+    () => ({ ...done('Let me see how it is now.'), play: [{ keys: ['Space'], seconds: 1 }] }),
+    change('let size = 2\n', done('Bigger.')),
+  ])
+  await say('Bigger.', { pack })
+  await until('done')
+  assert.match(heard[1], /did not get to the moment[\s\S]*could not be played/)
+  assert.equal(read(), 'let size = 2\n')
+})
+
+test('what an earlier wish has broken comes up while the agent works on the next one', async t => {
+  const { desk, heard, say, until, turned } = setup(
+    t,
+    [change('let size = 2\n', done('Bigger.')), () => undefined, () => done('I can’t mend it.')],
+    load => ({ errors: load === 2 ? ['jump is not defined'] : [] }),
+  )
+  await say('Bigger.')
+  await until('done')
+  await say('What is that?')
+  await turned(2)
+  await desk.act({ do: 'loaded', load: 1, errors: ['jump is not defined'] })
+  desk.answer({ ...done('Let me see.'), play: [{ keys: [], seconds: 1 }] })
+  assert.deepEqual((await until('done')).open, ['jump is not defined'])
+  assert.match(heard[2], /jump is not defined/)
+})
+
+test('an answer that comes after its question was dropped is no new wish', async t => {
+  const { desk, say, until } = setup(t, [() => ({ outcome: 'ask', say: 'Shall I remove the trees?' })])
+  await say('Plant a forest.')
+  const { id } = await until('asking')
+  await desk.act({ do: 'stop' })
+  assert.equal(await say('Yes', { to: id }), 'That question is over.')
+  assert.equal(desk.state.wishes.length, 1)
+})
+
+test('an old error is known again, whatever name the browser has made up in it', async t => {
+  const blob = n => `Couldn't load texture blob:http://127.0.0.1:5271/0000000${n}-abcd-4bcd-8bcd-0123456789ab`
+  const { desk, heard, say, until } = setup(t, [change('let size = 2\n', done('Bigger.'))], () => ({
+    errors: [blob(2)],
+  }))
+  await desk.act({ do: 'loaded', load: 0, errors: [blob(1)] })
+  await say('Bigger.')
+  assert.equal((await until('done')).open, undefined)
+  // One that is new each time does not fill all that the agent is told.
+  for (let n = 0; n < 100; n++) await desk.act({ do: 'loaded', load: 1, errors: [`no way for enemy ${n}`] })
+  await say('Bigger.')
+  while (heard.length < 2) await new Promise(done => setTimeout(done, 2))
+  assert.equal(heard[1].match(/no way for enemy/g).length, 12)
+})
+
+test('what the game says without any change is not laid to the change, but still told', async t => {
+  const play = [{ keys: ['Space'], seconds: 1 }]
+  const { heard, seen, say, until } = setup(
+    t,
+    [
+      () => ({ ...done('Let me see how it is now.'), play }),
+      change('let size = 2\n', { ...done('Mended.'), play }),
+      () => done('Mended.'),
+    ],
+    load => ({
+      errors: ['jump is not defined'],
+      off: 0,
+      picture: picture(`after ${load}`),
+      tried: [tried(['Space'], 0)],
+    }),
+  )
+  await say('It crashes when I jump.', { pack })
+  assert.deepEqual((await until('done')).open, ['jump is not defined'])
+  for (const text of heard.slice(1)) assert.match(text, /did so before you changed anything.*\njump is not/)
+  assert.deepEqual(seen[2], ['before', 'after 2', 'with Space'])
+})
+
+test('the limit of a day that changed nothing says nothing about the game', async t => {
+  const first = setup(t, [
+    () => {
+      throw Error('You have hit your limit.')
+    },
+  ])
+  await first.say('Bigger.')
+  await first.until('failed')
+  await first.desk.close()
+  const { desk, say, until } = setup(
+    t,
+    [change('let size = 2\n', done('Bigger.'))],
+    () => ({ errors: ['no sound'] }),
+    first,
+  )
+  await desk.act({ do: 'loaded', load: 0, errors: ['no sound'] })
+  await say('Bigger.')
+  assert.equal((await until('done')).open, undefined)
 })

@@ -1,9 +1,18 @@
 // Puts the parts together: the game's server, the editor's page and the desk between them.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import type { State } from '../messages.ts'
+import type { Start, State } from '../messages.ts'
 import { type Agent, Claude, Codex } from './agent.ts'
 import { instructions } from './brief.ts'
 import { Desk } from './desk.ts'
@@ -58,6 +67,21 @@ function runs(process_: number): boolean {
   }
 }
 
+/** Each game has two ports of its own, as a browser keeps what a game saves by its address. */
+function portOf(place: string, chance: number): number {
+  const read = (folder: string) => {
+    const file = join(folder, 'port')
+    return existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0
+  }
+  const known = read(place)
+  if (known) return known
+  const others = readdirSync(dirname(place)).map(n => read(join(dirname(place), n)))
+  let port = 5270 + 2 * (chance % 300)
+  while (others.includes(port)) port += 2
+  writeFileSync(join(place, 'port'), String(port))
+  return port
+}
+
 export async function edit({ target, command, log, port: wanted, setup, agent, home }: EditOptions) {
   const path = realpathSync(target)
   const folder = statSync(path).isDirectory()
@@ -69,7 +93,6 @@ export async function edit({ target, command, log, port: wanted, setup, agent, h
     )
   const hash = createHash('sha256').update(root).digest('hex').slice(0, 8)
   const id = `${basename(root)}-${hash}`
-  const port = wanted ?? 5270 + 2 * (Number.parseInt(hash, 16) % 300)
   const place = home ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'threert-editor', id)
   const work = join(tmpdir(), 'threert-editor', id)
   mkdirSync(work, { recursive: true })
@@ -85,6 +108,7 @@ export async function edit({ target, command, log, port: wanted, setup, agent, h
   }
 
   async function start() {
+    const port = wanted ?? portOf(place, Number.parseInt(hash, 16))
     const probe = quoted(await bundle('page/index.ts', setup.programs.length > 0))
     let desk: Desk | undefined
     let editor = ''
@@ -97,7 +121,7 @@ export async function edit({ target, command, log, port: wanted, setup, agent, h
       port: port + 1,
       editor: () => editor,
       script() {
-        const start = { editor, tape: desk?.tapeForPage() }
+        const start: Start = { editor, ...desk?.forPage() }
         const given = JSON.stringify(start).replace(/</g, '\\u003c')
         return `window.__threertEditor=${given};${probe} //# sourceURL=threert-editor.js`
       },

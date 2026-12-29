@@ -46,20 +46,67 @@ interface Press {
   target: EventTarget
   init: PointerEventInit
 }
+/** What is pressed: keys, each pointer's buttons, the mouse's, and fingers. */
+interface Hands {
+  down: Set<string>
+  holding: Map<number, number>
+  buttons: number
+  touches: Set<number>
+}
+
+const KEYS: Record<string, [key: string, number: number]> = {
+  Space: [' ', 32],
+  Enter: ['Enter', 13],
+  Escape: ['Escape', 27],
+  Tab: ['Tab', 9],
+  Shift: ['Shift', 16],
+  Control: ['Control', 17],
+  Alt: ['Alt', 18],
+  ArrowLeft: ['ArrowLeft', 37],
+  ArrowUp: ['ArrowUp', 38],
+  ArrowRight: ['ArrowRight', 39],
+  ArrowDown: ['ArrowDown', 40],
+}
+/** Which of the keys that change others are down. */
+function changing(down: Set<string>) {
+  const has = (name: string) => down.has(`${name}Left`) || down.has(`${name}Right`)
+  return { shiftKey: has('Shift'), ctrlKey: has('Control'), altKey: has('Alt') }
+}
+/** What a keyboard says about a key, as far as games ask for it. */
+function keyOf(code: string, down: Set<string>): KeyboardEventInit & { key: string } {
+  const char = /^(?:Key|Digit)(\w)$/.exec(code)?.[1]
+  const [key, keyCode] = char
+    ? [char.toLowerCase(), char.charCodeAt(0)]
+    : (KEYS[code] ?? KEYS[code.replace(/(Left|Right)$/, '')] ?? [code, 0])
+  const more = changing(down)
+  const init = { code, key: more.shiftKey && char ? char : key, keyCode, which: keyCode }
+  return { ...init, ...more, bubbles: true, cancelable: true }
+}
 
 const isWindow = (t: EventTarget | null) => !!t && !(t as Partial<Node>).nodeType
 
 /** The elements of its kind that lie in the same one. With a new text or bar on the page, its place among them stays. */
 const twins = (el: Element) => [...el.parentElement!.children].filter(e => e.localName === el.localName)
 
-/** Finds an element again on the page of another run: by its id, or by its place among its siblings. */
+/** What tells an element from others of its kind: that three.js draws into it, or else its name, class or text. */
+function markOf(el: Element): string {
+  const mark = el.hasAttribute('data-engine')
+    ? 'three.js'
+    : el.getAttribute('name') || el.getAttribute('class') || (el.firstElementChild ? '' : el.textContent)
+  // By whole letters, as half of one can't be written down.
+  return encodeURIComponent([...(mark ?? '').trim()].slice(0, 40).join(''))
+}
+
+/** Finds an element again on the page of another run: by its id, or by its place among its siblings and its mark. */
 export function placeOf(target: EventTarget | null): string {
   if (!target || isWindow(target)) return 'window'
   if (target === document) return 'document'
   const steps: string[] = []
   for (let at = target as Element | null; at; at = at.parentElement) {
     if (at.id && document.getElementById(at.id) === at) return [`#${at.id}`, ...steps].join(' ')
-    if (at.parentElement) steps.unshift(`${at.localName}:${twins(at).indexOf(at)}`)
+    if (!at.parentElement) continue
+    const all = twins(at)
+    steps.unshift([at.localName, all.indexOf(at), markOf(at), all.length].join(':'))
   }
   return ['html', ...steps].join(' ')
 }
@@ -70,14 +117,22 @@ export function at(place: string): EventTarget | undefined {
   let el: Element | null | undefined =
     root === 'html' ? document.documentElement : document.getElementById(root!.slice(1))
   for (const step of steps) {
-    const [name, n] = step.split(':')
-    el = [...(el?.children ?? [])].filter(e => e.localName === name)[Number(n)]
+    const [name, n, mark, of] = step.split(':')
+    const like: Element[] = [...(el?.children ?? [])].filter(e => e.localName === name)
+    const there = like[Number(n)]
+    // A new one may have come before it. If there are as many as before, only its text is another one. Else it is gone.
+    if (!mark || (there && markOf(there) === mark)) el = there
+    else el = like.find(e => markOf(e) === mark) ?? (like.length === Number(of) ? there : undefined)
   }
   return el ?? undefined
 }
+/** What an event of a tape is for. Keys go to whatever has the focus if the element that had it is gone. */
+const targetOf = ({ on, kind }: Heard): EventTarget | undefined =>
+  at(on) ?? (kind === 'KeyboardEvent' ? (document.activeElement ?? document) : undefined)
 /** Whether an event of a tape can happen again. Nobody but the creator can choose a file of theirs. */
-export function reaches({ on, value }: Heard): boolean {
-  const el = at(on)
+export function reaches(event: Heard): boolean {
+  const { value } = event
+  const el = targetOf(event)
   return !!el && !(value !== undefined && (el as Partial<HTMLInputElement>).type === 'file')
 }
 
@@ -154,7 +209,13 @@ export class Input {
   private lockedOnTape?: Element | null
   /** On a tape: whether the page was in sight. */
   private sightOnTape?: string
+  /** The agent plays. There is no hand that could get the pointer from the browser. */
+  private trying = false
   private view = ''
+  /** The keys that the agent presses. */
+  private readonly fingers = new Set<string>()
+  /** One of them has let go of the pointer. The game hears nothing of that key. */
+  private freed = false
   private readonly lock = Element.prototype.requestPointerLock
   /** What the browser says, whatever the game is told. */
   private locker: () => Element | null = () => null
@@ -191,18 +252,23 @@ export class Input {
       if (!input.own || this.hasPointerCapture(id)) release.call(this, id)
     }
     if (!lock || !element?.get) return
+    const lockTo = (el?: Element | null) => {
+      // A browser says nothing if nothing changes. A game that then lets go of the pointer again would never end.
+      if (el === input.lockedOnTape) return
+      input.lockedOnTape = el
+      queueMicrotask(() =>
+        input.say(() => input.send(document, new Event('pointerlockchange', { bubbles: true }))),
+      )
+    }
     Element.prototype.requestPointerLock = function (...args) {
-      return input.lockedOnTape === undefined ? lock.apply(this, args) : Promise.resolve()
+      if (input.trying) lockTo(this)
+      return input.held || input.lockedOnTape !== undefined ? Promise.resolve() : lock.apply(this, args)
     }
     Document.prototype.exitPointerLock = function () {
-      if (input.lockedOnTape === undefined) unlock.call(this)
+      if (input.trying) lockTo(null)
+      else if (input.lockedOnTape === undefined) unlock.call(this)
       // Of a game that is played and only believes that it has the pointer. On a tape, the answer comes from there.
-      else if (!input.held && !input.own) {
-        input.lockedOnTape = undefined
-        queueMicrotask(() =>
-          input.say(() => input.send(document, new Event('pointerlockchange', { bubbles: true }))),
-        )
-      }
+      else if (!input.held && !input.own) lockTo(undefined)
     }
     Object.defineProperty(Document.prototype, 'pointerLockElement', {
       ...element,
@@ -313,7 +379,7 @@ export class Input {
       this.locked = this.lockedOnTape
       void this.relock()
     }
-    if (type === 'pointerlockchange' && this.lockedOnTape) return e.stopImmediatePropagation()
+    if (type.startsWith('pointerlock') && this.lockedOnTape) return e.stopImmediatePropagation()
     this.pass(e)
     this.remember(e)
   }
@@ -424,34 +490,83 @@ export class Input {
     this.lockedOnTape = undefined
   }
 
-  /** Tells the game what the creator let go of meanwhile. */
   go() {
     this.held = false
+    this.rest = [...this.holding.keys()].some(id => !this.pressed(id).length)
+    const { down, holding, buttons, touches } = this
+    this.letGo({ down, holding, buttons, touches })
+  }
+
+  /** The game is played with other hands from here on, and with none at first. */
+  try() {
+    this.trying = true
+    this.lockedOnTape ??= null
+    this.sightOnTape = undefined
+    this.letGo({ down: new Set(), holding: new Map(), buttons: 0, touches: new Set() })
+  }
+
+  /** Tells the game what is not pressed any more. */
+  private letGo({ down, holding, buttons, touches: fingers }: Hands) {
     this.say(() => {
       const to = document.activeElement ?? document
       for (const [code, init] of [...this.told])
-        if (!this.down.has(code)) {
+        if (!down.has(code)) {
           this.told.delete(code)
           this.send(to, new KeyboardEvent('keyup', init))
         }
-      this.rest = [...this.holding.keys()].some(id => !this.pressed(id).length)
       for (const [key, { target, init }] of [...this.presses])
-        if (!((this.holding.get(init.pointerId!) ?? 0) & BITS[init.button!]!)) {
+        if (!((holding.get(init.pointerId!) ?? 0) & BITS[init.button!]!)) {
           this.presses.delete(key)
           this.send(target, new PointerEvent('pointerup', init))
         }
       for (const [button, { target, init }] of [...this.clicks])
-        if (!(this.buttons & BITS[button]!)) {
+        if (!(buttons & BITS[button]!)) {
           this.clicks.delete(button)
           this.send(target, new MouseEvent('mouseup', init))
         }
       for (const [id, touch] of [...this.touchesTold])
-        if (!this.touches.has(id)) {
+        if (!fingers.has(id)) {
           this.touchesTold.delete(id)
           const touches = [...this.touchesTold.values()]
           const init = { bubbles: true, cancelable: true, touches, changedTouches: [touch] }
           this.send(touch.target, new TouchEvent('touchend', init))
         }
+    })
+  }
+
+  /** Presses a key, or the left button in the middle of the window, or lets go of it. */
+  press(code: string, on: boolean, repeat = false) {
+    // The browser takes this one for itself.
+    if (code === 'Escape' && (this.freed || this.lockedOnTape)) {
+      if (!this.freed) document.exitPointerLock()
+      this.freed = on
+      return
+    }
+    if (on) this.fingers.add(code)
+    else this.fingers.delete(code)
+    const [clientX, clientY] = [innerWidth / 2, innerHeight / 2]
+    const place = { bubbles: true, cancelable: true, clientX, clientY, ...changing(this.fingers) }
+    const mouse = { ...place, buttons: Number(on), detail: 1 }
+    const hand = { pointerId: 1, pointerType: 'mouse', isPrimary: true }
+    const pointer = { ...mouse, ...hand }
+    this.say(() => {
+      if (code !== 'Mouse') {
+        const key = { ...keyOf(code, this.fingers), repeat }
+        const to = document.activeElement ?? document
+        this.send(to, new KeyboardEvent(on ? 'keydown' : 'keyup', key))
+        if (on && (key.key.length === 1 || code === 'Enter'))
+          this.send(to, new KeyboardEvent('keypress', key))
+        return
+      }
+      const to = this.lockedOnTape ?? document.elementFromPoint(clientX, clientY) ?? document.body
+      // No hand gets there without a move.
+      if (on && !this.lockedOnTape) {
+        this.send(to, new PointerEvent('pointermove', { ...place, ...hand }))
+        this.send(to, new MouseEvent('mousemove', place))
+      }
+      this.send(to, new PointerEvent(on ? 'pointerdown' : 'pointerup', pointer))
+      this.send(to, new MouseEvent(on ? 'mousedown' : 'mouseup', mouse))
+      if (!on) this.send(to, new PointerEvent('click', pointer))
     })
   }
 
@@ -469,8 +584,9 @@ export class Input {
   }
 
   /** An event from a tape. The game can't tell it from the first one, but for `isTrusted`. */
-  hear({ type, kind, on, init, value }: Heard, time: number) {
-    const target = at(on)
+  hear(event: Heard, time: number) {
+    const { type, kind, init, value } = event
+    const target = targetOf(event)
     if (!target) return
     if (type === 'pointerlockchange') this.lockedOnTape = value ? (at(value) as Element) : null
     else if (this.lockedOnTape === undefined) this.lockedOnTape = null
@@ -492,6 +608,7 @@ export class Input {
     this.say(() => {
       // These are what a browser does by itself.
       if (type === 'focusin') (target as HTMLElement).focus?.()
+      if (type === 'focusout' && !init.relatedTarget) (target as HTMLElement).blur?.()
       target.dispatchEvent(this.stamp(e, time))
     })
     this.remember(e)

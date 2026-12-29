@@ -43,7 +43,7 @@ export function readSetup(project: string, file = process.env.THREERT_EDITOR_SET
   for (const p of programs) {
     if (typeof p?.run !== 'string' || typeof p.use !== 'string')
       throw Error(`${file}: a program needs "run" and "use".`)
-    if (!/^[\w./+@-]+$/.test(p.run))
+    if (!/^([A-Za-z]:)?[\w./+@-]+$/.test(p.run))
       throw Error(
         `${file}: "${p.run}" has characters that a shell would read as its own, such as a space. Make a link to it with a plain name.`,
       )

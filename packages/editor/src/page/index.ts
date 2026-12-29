@@ -1,7 +1,7 @@
 // Runs before the first script of the game, in the game's own page, and only when the editor has opened that page.
 // It takes the clock, the input and three.js in hand. The game's files know nothing of it.
 import type { Camera } from 'three/webgpu'
-import type { FromGame, Moment, Pack, Start, Tape, ToGame } from '../messages.ts'
+import type { FromGame, Moment, Pack, Signs, Stand, Start, Tape, ToGame, Tried } from '../messages.ts'
 import { Input, reaches } from './input.ts'
 import { FreeCamera } from './camera.ts'
 import { Look } from './look.ts'
@@ -12,9 +12,10 @@ import { modelOf } from './shape.ts'
 import { Sight } from './sight.ts'
 import { Sound } from './sound.ts'
 import { Stage } from './stage.ts'
-import { Stores } from './store.ts'
+import { Stores, deafen } from './store.ts'
 import { MEANT, playBack } from './tape.ts'
 import { type Browser, Time, dateOf, randomFrom } from './time.ts'
+import { tryOut } from './trial.ts'
 import { Vector3 } from 'three/src/math/Vector3.js'
 import { Quaternion } from 'three/src/math/Quaternion.js'
 
@@ -45,7 +46,7 @@ delete window.__threertEditor
 // A page within the game's page is the game's own affair.
 if (start && window.parent !== window && window.parent === window.top) take(start)
 
-function take({ editor, tape }: Start) {
+function take({ editor, tape, play }: Start) {
   const real = {
     now: performance.now.bind(performance),
     frame: requestAnimationFrame.bind(window),
@@ -79,8 +80,8 @@ function take({ editor, tape }: Start) {
   // placed by chance after it would stand somewhere else.
   let closely = 0
   Math.random = () => {
-    if (stage.drawing || ((time.idle || closely < (time.framing ? CLOSELY : LOADING)) && isOther()))
-      return real.random()
+    const close = time.idle || closely < (time.framing ? CLOSELY : LOADING)
+    if (stage.drawing || ((made.learning || close) && isOther(made.learning))) return real.random()
     closely++
     chances++
     return chance()
@@ -116,7 +117,7 @@ function take({ editor, tape }: Start) {
   const sound = new Sound()
 
   time.drawing = () => stage.drawing
-  time.loading = () => document.readyState !== 'complete'
+  time.loading = () => document.readyState !== 'complete' && !begun?.[0]
 
   // ---- The tape ----
   const signs: Tape['signs'] = []
@@ -142,13 +143,15 @@ function take({ editor, tape }: Start) {
   /** Many a game hides the pointer. */
   const pointer = new CSSStyleSheet()
   pointer.replaceSync('* { cursor: crosshair !important }')
-  const show = (on: boolean) =>
+  const aim = (on: boolean) =>
     (document.adoptedStyleSheets = [
       ...document.adoptedStyleSheets.filter(s => s !== pointer),
       ...(on ? [pointer] : []),
     ])
   let next = 1
   let going = false
+  /** The agent plays, and no hand gets to the game. */
+  let trying = false
   const sharpen = (times = SHARP) => {
     const late = real.now() + SHARPENING
     for (let i = 0; i < times && real.now() < late; i++) stage.repeat()
@@ -156,13 +159,20 @@ function take({ editor, tape }: Start) {
 
   window.addEventListener('resize', () => (stale = SHARP))
   const input = new Input({
-    toggle: () => (time.returning ? undefined : time.held ? void go() : hold()),
-    look: e => (time.returning ? undefined : look.handle(e)),
+    toggle: () => (time.returning || trying ? undefined : time.held ? void go() : hold()),
+    look: e => (time.returning || trying ? undefined : look.handle(e)),
     heard: event => time.heard(event),
     now: () => time.now(),
   })
   /** In how many places the game listens for a hand. A click that comes before it does would be lost. */
   let ears = 0
+  /** The signs when the page's scripts had run and nothing that they fetch had come. What an edit has added until then is
+   *  no sign of something loaded. */
+  let begun: Signs | undefined
+  const begin = () => (begun = [made.count, chances, ears])
+  document.addEventListener('DOMContentLoaded', begin)
+  // Many a game waits for the graphics card before it builds anything.
+  made.first = () => begun && void real.after(begin, 0)
   const { addEventListener: listen } = EventTarget.prototype
   EventTarget.prototype.addEventListener = function (type: string, ...rest) {
     if (MEANT.test(type)) ears++
@@ -191,7 +201,7 @@ function take({ editor, tape }: Start) {
     time.hold()
     input.hold()
     sound.hold()
-    show(true)
+    aim(true)
     // A picture in motion comes to rest.
     stale = SHARP
     tell({ is: 'held' })
@@ -208,7 +218,7 @@ function take({ editor, tape }: Start) {
     home()
     pins.clear()
     marks()
-    show(false)
+    aim(false)
     sound.go()
     // The clock first: what the creator has let go of meanwhile is let go of now.
     time.go()
@@ -314,10 +324,15 @@ function take({ editor, tape }: Start) {
   }
 
   // ---- For the agent ----
+  const shown = () => wordsOf(document.body).slice(0, 400)
   const triple = (v: Vector3): [number, number, number] =>
     [v.x, v.y, v.z].map(n => Math.round(n * 1000) / 1000) as never
   function placeOf(camera: Camera | undefined): number[] | undefined {
     return camera?.matrixWorld.elements.slice(12, 15)
+  }
+  function standOf({ matrixWorld }: Camera): Stand {
+    const ahead = new Vector3(0, 0, -1).transformDirection(matrixWorld as never)
+    return { at: triple(new Vector3().setFromMatrixPosition(matrixWorld as never)), ahead: triple(ahead) }
   }
 
   function moment(): Moment {
@@ -347,7 +362,7 @@ function take({ editor, tape }: Start) {
       },
       roamed,
       scene: `${[...kinds].map(([k, n]) => `${n} ${k}`).join(', ')}. At the top: ${top.join(', ')}`,
-      words: wordsOf(document.body).slice(0, 400),
+      words: shown(),
     }
   }
 
@@ -361,6 +376,7 @@ function take({ editor, tape }: Start) {
       store,
       steps: time.steps,
       signs,
+      begun,
       end: {
         time: time.now(),
         game: placeOf(stage.main()?.camera),
@@ -383,6 +399,8 @@ function take({ editor, tape }: Start) {
   }
 
   async function pack(shapes: boolean, whole: boolean): Promise<Pack> {
+    // On the way to that moment, and when the agent plays on from there, the way is still the one that was given.
+    if (whole && (time.returning || trying)) return { moment: moment(), tape, models: {} }
     // The tape ends here. The game that is there now is about to go.
     if (whole) hold()
     const out = { moment: moment(), tape: whole ? record() : undefined, picture: picture(places()) }
@@ -399,7 +417,8 @@ function take({ editor, tape }: Start) {
       if (m.do === 'hold') hold()
       else if (m.do === 'go') void go()
       else if (m.do === 'home') home()
-      else if (m.do === 'pack') void pack(!!m.models, !!m.tape).then(p => tell({ is: 'pack', pack: p }))
+      else if (m.do === 'pack')
+        void pack(!!m.models, !!m.tape).then(p => tell({ is: 'pack', pack: p, whole: !!m.tape }))
       else if (m.do === 'unpin') {
         if (m.n === undefined) pins.clear()
         else pins.delete(m.n)
@@ -438,7 +457,7 @@ function take({ editor, tape }: Start) {
     true,
   )
   const pads = navigator.getGamepads?.bind(navigator)
-  if (pads) navigator.getGamepads = () => (time.held || time.returning ? [] : pads())
+  if (pads) navigator.getGamepads = () => (time.held || time.returning || trying ? [] : pads())
   window.addEventListener('unhandledrejection', e => wrong(`Nothing handles: ${e.reason?.stack ?? e.reason}`))
   console.error = (...args) => {
     real.error(...args)
@@ -446,7 +465,14 @@ function take({ editor, tape }: Start) {
   }
 
   // ---- Back to where the creator was ----
-  if (tape) void back(tape)
+  if (tape)
+    back(tape).catch(e => {
+      wrong(`The editor could not bring the game back: ${(e as Error)?.stack ?? e}`)
+      time.end()
+      input.hold()
+      tell({ is: 'held' })
+      tell({ is: 'back', missed: 0 })
+    })
   else tell({ is: 'here', back: false })
 
   async function back(tape: Tape) {
@@ -463,6 +489,8 @@ function take({ editor, tape }: Start) {
         wake = done
         channel.port2.postMessage(0)
       })
+    const frame = () => new Promise<void>(done => real.frame(() => done()))
+    const show = () => ({ picture: picture([]), words: shown() })
     /** What fades and slides by a style sheet has its own clock, and on a tape it would lag behind the game's. */
     const began = new WeakMap<Animation, number>()
     let overtaken = 0
@@ -495,16 +523,18 @@ function take({ editor, tape }: Start) {
       ready: step =>
         step[0] === 1 ? time.rings(step[1], step[3]) : step[0] === 2 ? reaches(step[3]) : time.waiting,
       begun: () => document.readyState === 'complete',
-      signs: () => [made.count, chances, ears],
+      signs: () =>
+        [made.count, chances, ears].map(
+          (n, i) => n - Math.max(0, (begun?.[i] ?? 0) - (tape.begun ?? begun ?? [])[i]!),
+        ) as Signs,
       left: () => time.left,
-      poll: by => time.poll(by),
-      stray: (by, soon) => time.stray(by, soon),
+      stray: (by, soon, ahead) => time.stray(by, soon, ahead),
       life: () => life + document.readyState.length,
       draw: on => (stage.skip = !on),
       progress: part => tell({ is: 'returning', part }),
       turn,
       sleep: ms => new Promise(done => real.after(done, ms)),
-      frame: () => new Promise(done => real.frame(() => done())),
+      frame,
       now: real.now,
     }).catch(e => {
       wrong(`The editor could not play the tape: ${(e as Error)?.stack ?? e}`)
@@ -513,20 +543,16 @@ function take({ editor, tape }: Start) {
     const whole = through === tape.steps.length
     stage.skip = false
     overtake()
-    // A game that has come to somewhere else must not write over what the player has really reached.
-    if (whole) stores.real()
     stage.settle()
     time.end(whole ? tape.end?.time : undefined)
-    input.hold()
-    sound.unhush()
-    sound.hold()
-    show(true)
     const { game, free, zoom } = tape.end ?? {}
     const now = placeOf(stage.main()?.camera)
     // A start screen may have no camera yet.
     const off = !whole || (game && !now) ? undefined : Math.hypot(...(game ?? []).map((v, i) => v - now![i]!))
-    const camera = free && look.camera()
-    if (camera) {
+    /** Where the creator had flown to. */
+    const fly = () => {
+      const camera = free && look.camera()
+      if (!camera) return
       camera.at.fromArray(free)
       camera.turned.copy(new Quaternion().fromArray(free, 3))
       camera.zoom = zoom ?? 1
@@ -536,18 +562,70 @@ function take({ editor, tape }: Start) {
       stale = SHARP
       tell({ is: 'free', roamed })
     }
+    if (whole && play) {
+      const tried: Tried[] = []
+      let first: ReturnType<typeof show> = { picture: undefined, words: '' }
+      const finish = () => tell({ is: 'back', off, missed, trial: { ...first, tried } })
+      // Some games load themselves again when the player dies.
+      listen.call(window, 'pagehide', finish)
+      tell({ is: 'trying' })
+      fly()
+      first = show()
+      home()
+      // In a window out of sight, the game would get no frames, but its timers would ring.
+      const go = () => (document.hidden ? time.hold() : time.go())
+      listen.call(document, 'visibilitychange', go)
+      deafen()
+      trying = true
+      time.recording = false
+      go()
+      input.try()
+      await tryOut(
+        play,
+        {
+          press: (code, on, again) => input.press(code, on, again),
+          stand() {
+            const camera = stage.main()?.camera
+            return camera && standOf(camera)
+          },
+          show() {
+            time.hold()
+            const seen = show()
+            go()
+            return seen
+          },
+          ...{ frame, now: () => time.clock },
+        },
+        tried,
+      ).catch(e => wrong(`The editor could not play on: ${(e as Error)?.stack ?? e}`))
+      document.removeEventListener('visibilitychange', go)
+      window.removeEventListener('pagehide', finish)
+      time.hold()
+      return finish()
+    }
+    // A game that has come to somewhere else must not write over what the player has really reached.
+    if (off === undefined) deafen()
+    else stores.real()
+    input.hold()
+    sound.unhush()
+    sound.hold()
+    aim(true)
+    fly()
     tell({ is: 'held' })
     tell({ is: 'back', off, missed })
   }
 }
 
+/** Where a three.js without names of its own asks for random numbers. */
+const others = new Set<string>()
 /** Whether it is three.js that asks for a random number, to name an object with, or this script itself. */
-function isOther(): boolean {
+function isOther(learning: boolean): boolean {
   const { stackTraceLimit } = Error
   Error.stackTraceLimit = 3
   const { stack } = new Error()
   Error.stackTraceLimit = stackTraceLimit
   // After the word "Error", this function and Math.random.
   const who = stack?.split('\n')[3] ?? ''
-  return who.includes('generateUUID') || who.includes(OWN)
+  if (learning) others.add(who)
+  return who.includes('generateUUID') || who.includes(OWN) || others.has(who)
 }

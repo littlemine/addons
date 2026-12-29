@@ -16,12 +16,13 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { get } from 'node:http'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { Codex, answerOf } from '../src/host/agent.ts'
 import { instructions, mark, told } from '../src/host/brief.ts'
-import { added, unreadable } from '../src/host/check.ts'
+import { added, types, unreadable } from '../src/host/check.ts'
 import { commandOf, inject, serveGame } from '../src/host/game.ts'
 import { Conflict, History } from '../src/host/history.ts'
 import { servePage } from '../src/host/serve.ts'
@@ -144,8 +145,75 @@ test('what the project makes anew all the time does not stand in the way of undo
   game.put('made/list.js', '2')
   history.keep(1)
   game.put('made/list.js', '3')
-  history.undo(1)
+  assert.deepEqual(history.undo(1), { moved: 1, left: ['made/list.js'] })
   assert.deepEqual([game.read('a.js'), game.read('made/list.js')], ['1', '3'])
+})
+
+test('the same change once more, after the creator had taken it back by hand, is the wish’s again', t => {
+  const game = folder(t, { 'a.js': '1' })
+  const history = new History(game.root, folder(t).root)
+  game.put('a.js', '2')
+  history.keep(1)
+  history.mark(1)
+  game.put('a.js', '1')
+  history.look()
+  game.put('a.js', '2')
+  history.keep(1)
+  assert.equal(history.back(1).moved, 1)
+  assert.equal(game.read('a.js'), '1')
+})
+
+test('a change comes back only onto what it was made from', t => {
+  const game = folder(t, { 'a.js': '1' })
+  const history = new History(game.root, folder(t).root)
+  game.put('a.js', '2')
+  history.keep(1)
+  game.put('a.js', '1')
+  history.keep(2)
+  history.undo(2)
+  history.undo(1)
+  // It is what the second wish has made of it, but only as the first one is not there.
+  assert.throws(() => history.redo(2), Conflict)
+  history.redo(1)
+  history.redo(2)
+  assert.equal(game.read('a.js'), '1')
+})
+
+test('a folder that was gone when the editor started again is part of the change', t => {
+  const game = folder(t, { 'a.js': '1', 'old/deep/b.js': '1' })
+  const home = folder(t).root
+  new History(game.root, home)
+  rmSync(join(game.root, 'old'), { recursive: true })
+  const history = new History(game.root, home, true)
+  assert.deepEqual(history.keep(1, Date.now() + 1000).changes, [{ path: 'old/deep/b.js', kind: 'gone' }])
+  history.undo(1)
+  assert.equal(game.read('old/deep/b.js'), '1')
+  rmSync(join(game.root, 'old'), { recursive: true })
+  const later = new History(game.root, home, true)
+  assert.deepEqual(later.keep(2, Date.now() - 60_000).changes, [], 'days later it was somebody else')
+})
+
+test('a locked file does not lock the editor out', { skip: process.platform !== 'darwin' }, t => {
+  const game = folder(t, { 'a.js': '1', 'model.glb': 'one' })
+  const lock = how => execFileSync('chflags', [how, join(game.root, 'model.glb')])
+  const home = folder(t).root
+  lock('uchg')
+  let history
+  try {
+    new History(game.root, home)
+    history = new History(game.root, home)
+  } finally {
+    lock('nouchg')
+  }
+  game.put('model.glb', 'two')
+  lock('uchg')
+  try {
+    history.keep(1)
+  } finally {
+    lock('nouchg')
+  }
+  history.undo(1)
+  assert.equal(game.read('model.glb'), 'one')
 })
 
 test('a repository around the project that leaves it out says nothing about its files', t => {
@@ -164,11 +232,43 @@ test('a folder in the place of a file, and a file that is gone already, do not s
   const history = new History(game.root, folder(t).root)
   rmSync(join(game.root, 'car.js'))
   game.put('car.js/wheel.js', '1')
+  game.put('car.js/parts/door.js', '1')
   game.put('horn.js', '1')
   history.keep(1)
   rmSync(join(game.root, 'horn.js'))
   history.undo(1)
   assert.deepEqual([readdirSync(game.root), game.read('car.js')], [['car.js'], '1'])
+})
+
+test('an undo that would have to write over what git ignores does not begin', t => {
+  const game = folder(t, { car: '1', '.gitignore': 'status.json' })
+  execFileSync('git', ['init'], { cwd: game.root, stdio: 'ignore' })
+  const history = new History(game.root, folder(t).root)
+  rmSync(join(game.root, 'car'))
+  game.put('car/status.json', '1')
+  history.keep(1)
+  game.put('car/status.json', '2')
+  assert.throws(() => history.undo(1), Conflict)
+  assert.equal(game.read('car/status.json'), '2')
+})
+
+test('a step that breaks off in the middle can be taken back and done again', {
+  skip: process.platform === 'win32',
+}, t => {
+  const game = folder(t, { 'a.js': '1', 'src/b.js': '1' })
+  const history = new History(game.root, folder(t).root)
+  game.put('a.js', '2')
+  game.put('src/b.js', '2')
+  history.keep(1)
+  history.undo(1)
+  chmodSync(join(game.root, 'src'), 0o555)
+  assert.throws(() => history.redo(1), /EACCES|EPERM|ENOENT/)
+  chmodSync(join(game.root, 'src'), 0o755)
+  history.undo(1)
+  assert.deepEqual([game.read('a.js'), game.read('src/b.js')], ['1', '1'])
+  assert.deepEqual(readdirSync(join(game.root, 'src')), ['b.js'])
+  history.redo(1)
+  assert.deepEqual([game.read('a.js'), game.read('src/b.js')], ['2', '2'])
 })
 
 test('a file where a folder has to be again stops an undo before it begins', t => {
@@ -244,7 +344,7 @@ test('the script comes before the first one of the page', () => {
 /** Asks as a browser does for a page. `fetch` would not send the header. */
 const page = url =>
   new Promise((done, fail) =>
-    get(url, { headers: { 'sec-fetch-dest': 'iframe' } }, async r =>
+    get(url, { headers: { 'sec-fetch-dest': 'iframe', accept: 'text/html' } }, async r =>
       done([r.statusCode, (await r.toArray()).join('')]),
     ).on('error', fail),
   )
@@ -360,6 +460,75 @@ test('a project is served by its own command, wherever its page is', async t => 
       'the dev server hears its own page',
     )
     assert.ok(said.some(l => l.startsWith('Local: ')))
+  } finally {
+    await game.close()
+  }
+})
+
+test('a game whose own server starts anew on a change is there again', async t => {
+  const { root } = folder(t, {
+    'package.json': '{"scripts":{"dev":"node serve.js"}}',
+    'serve.js': `
+      const up = port => {
+        const server = require('node:http').createServer((q, r) => {
+          r.writeHead(200, { 'content-type': 'text/html', connection: 'close' }).end('<head></head>')
+          if (q.url === '/change') r.on('finish', () => server.close(() => setTimeout(up, 600, server.port)))
+        })
+        server.listen(port, '127.0.0.1', () => {
+          server.port = server.address().port
+          if (!port) console.log('http://127.0.0.1:' + server.port)
+        })
+      }
+      up(0)`,
+  })
+  const game = await serveGame({ root, port: 0, script: () => 'X', editor: () => '', log() {} })
+  try {
+    await text(new URL('/change', game.url))
+    await new Promise(done => setTimeout(done, 100))
+    assert.deepEqual(await page(game.url), [200, '<head><script>X</script></head>'])
+  } finally {
+    await game.close()
+  }
+})
+
+test('the address of the game is the one that has a page, however the command says it', async t => {
+  const { root } = folder(t, {
+    'package.json': '{"scripts":{"dev":"node serve.js"}}',
+    'serve.js': `
+      const { createServer } = require('node:http')
+      const serve = (type, status) => new Promise(done => {
+        const server = createServer((q, r) => {
+          // Some give a page only to those who ask for one.
+          if (type === 'text/html' && !/html/.test(q.headers.accept)) return r.writeHead(404).end()
+          if (q.url === '/long') return r.writeHead(200).write('1'), r.on('close', () => console.log('left'))
+          r.writeHead(status(), { 'content-type': type })
+          // It ends in the middle.
+          if (q.url === '/half') return r.write('<p>'), setTimeout(() => r.destroy(), 20)
+          r.end(type)
+        })
+        server.listen(0, '127.0.0.1', () => done('http://localhost:' + server.address().port))
+      })
+      const from = Date.now()
+      Promise.all([serve('application/json', () => 200), serve('text/html', () => Date.now() - from > 400 ? 200 : 503)]).then(([scores, game]) => {
+        process.stdout.write('Scores at <' + scores + '>, the game at [' + game.slice(0, 18))
+        // The rest comes a while later, and no end of the line.
+        setTimeout(() => process.stdout.write(game.slice(18) + '?level=1#/walk].'), 400)
+      })`,
+  })
+  const said = []
+  const game = await serveGame({ root, port: 0, script: () => 'X', editor: () => '', log: l => said.push(l) })
+  try {
+    assert.match(game.url, /\/\?level=1#\/walk$/)
+    const headers = { accept: 'text/html' }
+    assert.equal(await (await fetch(game.url, { headers })).text(), 'text/html')
+    // A page that goes before it has everything. Nobody listens to that server any more.
+    const stop = new AbortController()
+    await fetch(new URL('/long', game.url), { headers, signal: stop.signal })
+    stop.abort()
+    const left = () => said.some(l => l.endsWith('left'))
+    for (let i = 0; i < 200 && !left(); i++) await new Promise(done => setTimeout(done, 10))
+    assert.ok(left(), said.join('\n'))
+    await assert.rejects(page(new URL('/half', game.url)), 'nobody waits for the rest')
   } finally {
     await game.close()
   }
@@ -505,6 +674,15 @@ test('an answer has a form, or it is none', () => {
     say: 'Bigger.',
   })
   assert.throws(() => answerOf({ outcome: 'perhaps', say: 'x' }))
+  const play = [
+    { keys: ['KeyS'], seconds: 3 },
+    { keys: [], seconds: -1 },
+    { keys: ['KeyS', 'KeyA'], seconds: 60 },
+  ]
+  assert.deepEqual(answerOf({ outcome: 'done', say: 'Free.', play }).play, [
+    { keys: ['KeyS'], seconds: 3 },
+    { keys: ['KeyS', 'KeyA'], seconds: 5 },
+  ])
 })
 
 test('Codex gets pictures and goes on in the same thread', async t => {
@@ -577,6 +755,26 @@ test('files that cannot be read are found before the game is loaded', async t =>
     ['b.js', 'c.json', 'd.glb'],
   )
   assert.match(wrong[0], /^b\.js:1: /)
+})
+
+test('the parts of a configuration that only names others are checked, too', async t => {
+  const strict = '{"compilerOptions":{"strict":true,"composite":true,"types":[]},"include":["src"]}'
+  const { root, put } = folder(t, {
+    'package.json': '{}',
+    'tsconfig.json': '{"files":[],"references":[{"path":"./tsconfig.app.json"}]}',
+    'tsconfig.app.json': strict,
+    'src/a.ts': 'export const size: number = 1\n',
+  })
+  mkdirSync(join(root, 'node_modules'))
+  symlinkSync(
+    dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
+    join(root, 'node_modules/typescript'),
+    'junction',
+  )
+  const check = () => types(root, join(folder(t).root, 'types.json'), new AbortController().signal)
+  assert.deepEqual(await check(), [])
+  put('src/a.ts', 'export const size: number = "large"\n')
+  assert.match((await check()).join(), /^src\/a\.ts\(1,14\): error TS2322/)
 })
 
 test('only type errors that are new count, wherever the lines have moved to', () => {

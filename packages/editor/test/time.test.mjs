@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { playBack } from '../src/page/tape.ts'
 import { Time, dateOf, randomFrom } from '../src/page/time.ts'
+import { tryOut } from '../src/page/trial.ts'
 
 /** A browser whose clock only moves when the test says so. */
 function browser() {
@@ -147,7 +148,6 @@ test('a tape brings the same game to the same moment', async () => {
     signs: () => [0, 0, 0],
     left: () => again.left,
     life: () => 0,
-    poll() {},
     draw() {},
     progress() {},
     turn: async () => {},
@@ -187,7 +187,6 @@ test('a tape says when what was clicked is not there any more', async () => {
         now: () => (clock += 50),
       },
       ...{
-        poll() {},
         draw() {},
         progress() {},
         turn: async () => {},
@@ -223,7 +222,7 @@ test('a game that waits for its first click gets it', async () => {
         life: () => 0,
         now: () => (clock += 50),
       },
-      ...{ poll() {}, draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
+      ...{ draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
     },
   )
   assert.deepEqual([done, through], [[2, 0], 3])
@@ -236,7 +235,7 @@ const replay = (tape, game) => {
   return playBack(tape, {
     ...{ begun: () => true, ready: () => true, repeat() {}, stray: () => false, signs: () => [0, 0, 0] },
     ...{ left: () => 0, life: () => 0, now: () => (clock += 50) },
-    ...{ poll() {}, draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
+    ...{ draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
     ...game,
   })
 }
@@ -279,21 +278,93 @@ test('a timer that is a moment early is left to the tape', async () => {
   const steps = [
     [3, 0, []],
     [0, 100, []],
-    [1, 200, [], 90],
+    [1, 140, [], 90],
     [0, 900, []],
   ]
   await replay({ steps, signs: [] }, { stray: (by, soon) => asked.push([by, soon(90), soon(40)]) < 0 })
   assert.deepEqual(asked, [
     [100, true, false],
-    [200, true, false],
+    [140, true, false],
     [900, false, false],
     [900, false, false],
   ])
 })
 
+test('a timer that has rung is over, even if the next frame bears an earlier time', async () => {
+  let rung = false
+  const { through } = await replay(
+    {
+      steps: [
+        [3, 0, []],
+        [1, 200, [], 200],
+        [0, 199, []],
+      ],
+      signs: [],
+    },
+    { ready: ([kind]) => kind !== 0 || rung, stray: (_, soon, ahead) => !!ahead && (rung ||= !soon(200)) },
+  )
+  assert.equal(through, 3)
+})
+
+test('what is due much later rings only when nothing else comes', async () => {
+  const start = async silent => {
+    let clock = 0
+    let rung = 0
+    const { through } = await replay(
+      {
+        steps: [
+          [3, 0, []],
+          [0, 3000, []],
+        ],
+        signs: [],
+      },
+      {
+        now: () => (clock += 5),
+        ready: ([kind]) => kind !== 0 || clock > silent || rung > 0,
+        stray: (...[, , ahead]) => ahead === Infinity && ++rung > 0,
+      },
+    )
+    return [through, rung]
+  }
+  assert.deepEqual(await start(4500), [2, 0], 'a start that is as silent as then')
+  assert.deepEqual(await start(Infinity), [2, 1], 'a pause that an edit has put before it')
+})
+
+test('a model that came late is waited for, whatever else an edit has taken out of every frame', async () => {
+  const LATE = 400
+  const frames = Array.from({ length: LATE }, (_, i) => [0, 16 * (i + 1), [16 * (i + 1)]])
+  const signs = frames.map((_, i) => [i + 1, i < LATE - 1 ? 1 : 9, i, 0])
+  const last = async (dice, left) => {
+    let clock = 0
+    let played = 0
+    let asked
+    const there = () => {
+      if (played === LATE - 1) asked ??= clock
+      return clock - asked > 3000 ? 9 : 1
+    }
+    let seen
+    await replay(
+      { steps: [[3, 0, []], ...frames], signs },
+      {
+        now: () => (clock += 5),
+        signs: () => [there(), dice ? played : 0, 0],
+        left: () => left,
+        repeat() {
+          played++
+          seen = there()
+        },
+      },
+    )
+    return seen
+  }
+  assert.equal(await last(true, 0), 9, 'it throws dice in every frame')
+  assert.equal(await last(false, 0), 9, 'no more dice')
+  assert.equal(await last(true, 1), 9, 'one look less at the clock')
+})
+
 test('a hand waits until the game listens for it', async () => {
   let ears = 0
-  let polls = 0
+  let slept = 0
   const done = []
   const click = [2, 100, [], { type: 'click', kind: 'MouseEvent', on: 'window', init: {} }]
   await replay(
@@ -303,7 +374,7 @@ test('a hand waits until the game listens for it', async () => {
     },
     {
       signs: () => [0, 0, ears],
-      poll: () => ++polls > 3 && (ears = 2),
+      sleep: async () => void (++slept > 3 && (ears = 2)),
       repeat: () => done.push(ears),
     },
   )
@@ -335,6 +406,107 @@ test('what the page hears while it loads does not end its start', () => {
       [2, 0],
     ],
   )
+})
+
+test('the game is played on in real time with the agent’s keys, and none of it is recorded', async () => {
+  const b = browser()
+  const time = new Time(b.host)
+  const down = new Set()
+  const hands = []
+  let x = 0
+  let last = time.now()
+  let rung = 0
+  time.setTimer(true)(() => rung++, 100)
+  const loop = () => {
+    const now = time.now()
+    if (down.has('KeyD')) x += (now - last) / 100
+    if (down.has('KeyA')) x -= (now - last) / 100
+    last = now
+    time.requestFrame(loop)
+  }
+  time.requestFrame(loop)
+  b.pass(500)
+  time.hold()
+  time.end()
+  const [steps, at] = [time.steps.length, time.last]
+  rung = 0
+  time.recording = false
+  time.go()
+  const parts = [
+    { keys: ['KeyD', 'ShiftLeft'], seconds: 1 },
+    { keys: ['ShiftLeft', 'KeyA'], seconds: 1 },
+    { keys: [], seconds: 0.5 },
+  ]
+  let wait = 16
+  const out = []
+  const game = {
+    press(k, is, again) {
+      hands.push(`${k} ${again ? 'again' : is}`)
+      if (is) down.add(k)
+      else down.delete(k)
+    },
+    stand: () => ({ at: [x, 0, 0], ahead: [0, 0, -1] }),
+    show: () => ({ picture: 'p', words: 'w' }),
+    frame: async () => b.pass(wait),
+    now: () => time.clock,
+  }
+  await tryOut(parts, game, out)
+  const about = (v, wanted, by = 0.5) => assert.ok(Math.abs(v - wanted) < by, `${v} is not about ${wanted}`)
+  const [there, back, rest] = out
+  about(there.to.at[0], 10)
+  about(back.to.at[0], 0)
+  about(back.far, 10)
+  assert.ok(rest.far < 0.3)
+  about((time.last - at) / 1000, 2.5, 0.1)
+  about(rung, 25, 2)
+  // A keyboard says again and again that the last key is down. One like Shift does not count.
+  const again = hands.filter(k => k.endsWith('again'))
+  about(again.length, 2 * 12, 6)
+  assert.deepEqual([...new Set(again)], ['KeyD again', 'KeyA again'])
+  assert.deepEqual(
+    hands.filter(k => !again.includes(k)),
+    [...['KeyD true', 'ShiftLeft true', 'KeyD false', 'KeyA true', 'ShiftLeft false', 'KeyA false']],
+  )
+  assert.equal(time.steps.length, steps)
+
+  // The window is out of sight for a while. That is no second of play.
+  wait = 60_000
+  time.hold()
+  const late = []
+  const from = time.last
+  let n = 0
+  const frame = async () => {
+    b.pass(n++ ? 16 : wait)
+    time.go()
+  }
+  await tryOut([{ keys: [], seconds: 1 }], { ...game, frame }, late)
+  about((time.last - from) / 1000, 1, 0.1)
+})
+
+test('what is set to ring later does not ring while the page still loads', async () => {
+  const time = new Time(browser().host)
+  time.begin([3, 0, []])
+  let rung = 0
+  time.setTimer(true)(() => rung++, 10)
+  let loads = 100
+  await replay(
+    { steps: [[3, 0, []]], signs: [] },
+    { begun: () => !loads--, ready: () => true, stray: time.stray.bind(time) },
+  )
+  assert.equal(rung, 0)
+})
+
+test('what the game sees on the clock while it draws is not taken back by a pause', () => {
+  const b = browser()
+  const time = new Time(b.host)
+  b.pass(100)
+  time.drawing = () => true
+  const seen = time.now()
+  time.drawing = () => false
+  time.hold()
+  assert.ok(time.now() >= seen)
+  time.go()
+  assert.ok(time.now() >= seen)
 })
 
 test('nothing rings where no timer is set', () => {

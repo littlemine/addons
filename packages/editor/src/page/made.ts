@@ -10,9 +10,13 @@ const PATIENCE = 200
 export class Made {
   /** How many objects have been put into others. */
   count = 0
+  /** Called just before the first one. */
+  first?: () => void
   private readonly stacks = new WeakMap<object, string>()
   private readonly files = new WeakMap<object, string>()
   private readonly patched = new WeakSet<object>()
+  /** This script makes an object of three.js, to see where that asks for random numbers. */
+  learning = false
   private spent = 0
   private readonly now: () => number
 
@@ -28,8 +32,16 @@ export class Made {
     if (!proto || this.patched.has(proto)) return
     this.patched.add(proto)
     const made = this
+    // Its functions have lost their names.
+    const Kind = proto.constructor as { new (): unknown; name: string }
+    if (Kind.name !== 'Object3D') {
+      this.learning = true
+      new Kind()
+      this.learning = false
+    }
     const add = proto.add as (...objects: Object3D[]) => Object3D
     proto.add = function (this: Object3D, ...objects: Object3D[]) {
+      if (!made.count) made.first?.()
       made.count += objects.length
       if (made.spent < PATIENCE) made.note(objects)
       return add.apply(this, objects)

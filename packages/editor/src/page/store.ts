@@ -41,25 +41,42 @@ export class Stores {
   }
 }
 
+/** From here on the game only believes that it writes into its databases and cookies. */
+export function deafen() {
+  // A request of the same kind that succeeds, as it waits for one.
+  const none = function (this: IDBObjectStore | IDBCursor) {
+    return ('source' in this ? this.source : this).count()
+  }
+  if (window.IDBObjectStore) {
+    IDBFactory.prototype.deleteDatabase = function (name) {
+      return this.open(name)
+    }
+    Object.assign(IDBObjectStore.prototype, { put: none, add: none, delete: none, clear: none })
+    Object.assign(IDBCursor.prototype, { update: none, delete: none })
+  }
+  const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie')
+  if (cookie) Object.defineProperty(Document.prototype, 'cookie', { ...cookie, set() {} })
+}
+
 /** A Storage in every way that games use: by its methods and by plain names. */
 function standIn(store: { real: Storage; copy?: Map<string, string> }): Storage {
-  const of = (copy: Map<string, string>): Record<string, unknown> => ({
+  const of = (copy: Map<string, string>): Record<string, (...args: never[]) => unknown> => ({
     getItem: (k: unknown) => copy.get(String(k)) ?? null,
     setItem: (k: unknown, v: unknown) => void copy.set(String(k), String(v)),
     removeItem: (k: unknown) => void copy.delete(String(k)),
     clear: () => copy.clear(),
     key: (n: number) => [...copy.keys()][n] ?? null,
-    length: copy.size,
   })
   return new Proxy(store.real, {
-    get(real, key) {
+    get(real, key, stand) {
       const { copy } = store
-      if (typeof key === 'symbol' || !copy) {
-        const v = Reflect.get(real, key)
-        return typeof v === 'function' ? v.bind(real) : v
-      }
-      const methods = of(copy)
-      return key in methods ? methods[key] : copy.get(key)
+      const v = Reflect.get(real, key)
+      // Some games take a method along at their start and call it later.
+      if (typeof v === 'function')
+        return (...args: unknown[]) =>
+          ((store.copy && of(store.copy)[String(key)]) || v).apply(store.copy ? stand : real, args)
+      if (typeof key === 'symbol' || !copy) return v
+      return key === 'length' ? copy.size : copy.get(key)
     },
     set(real, key, value) {
       if (store.copy) store.copy.set(String(key), String(value))

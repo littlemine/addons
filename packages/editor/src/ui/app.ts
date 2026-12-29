@@ -46,7 +46,11 @@ let held = false
 let roamed = false
 let folded = false
 let returning: number | undefined
+/** The agent plays with its change. */
+let trying = false
+/** What there is to say about the game, and about what the creator has asked for last. */
 let notice = ''
+let problem: string | undefined
 /** The agent has said something while the creator plays on. */
 let answered = false
 const pins = new Map<number, { pin: Pin; picture?: string }>()
@@ -134,13 +138,15 @@ function tell(what: 'hold' | 'go' | 'home') {
   post({ do: what })
 }
 
-let packed: ((p?: Pack) => void) | undefined
+let packed: ((p?: Pack, whole?: boolean) => void) | undefined
 /** What is in the game now. With a tape, it is held first. */
 const pack = (what: { models?: boolean; tape?: boolean } = {}) =>
   new Promise<Pack | undefined>(done => {
     packed?.()
     const late = setTimeout(() => packed?.(), PACKED)
-    packed = p => {
+    packed = (p, whole) => {
+      // The answer to an earlier question.
+      if (p && !whole !== !what.tape) return
       clearTimeout(late)
       packed = undefined
       done(p)
@@ -162,7 +168,7 @@ addEventListener('message', e => {
   // It is about to go. All that is still wanted of it is the tape.
   if (leaving && m.is !== 'pack') return
   if (m.is === 'marks') return draw(m)
-  if (m.is === 'pack') return packed?.(m.pack)
+  if (m.is === 'pack') return packed?.(m.pack, m.whole)
   if (m.is === 'error') return wrong(m.text)
   if (m.is === 'here') here(m.back)
   else if (m.is === 'held') {
@@ -172,10 +178,11 @@ addEventListener('message', e => {
     if (words.value) words.focus({ preventScroll: true })
     else game.focus()
   } else if (m.is === 'going') {
-    held = roamed = false
+    held = roamed = lost = false
     fresh = true
     pins.clear()
     notice = ''
+    problem = undefined
   } else if (m.is === 'free') {
     roamed = m.roamed
     // From a game that did not get back, nothing is worth to be kept.
@@ -185,7 +192,8 @@ addEventListener('message', e => {
     folded = false
     words.focus({ preventScroll: true })
   } else if (m.is === 'returning') returning = m.part
-  else if (m.is === 'back') void arrived(m.off, m.missed)
+  else if (m.is === 'trying') trying = true
+  else if (m.is === 'back') void arrived(m)
   show()
 })
 
@@ -203,10 +211,11 @@ const rest = () => {
   watching = undefined
 }
 const look = (ms: number) => {
-  rest()
-  watching = setTimeout(() => {
+  watching ??= setTimeout(() => {
     watching = undefined
-    void up()
+    // Whatever they do in a game that did not get back, they do because they want to.
+    if (lost) tell('hold')
+    void up(lost ? { missed: 0 } : {})
   }, ms)
 }
 /** How to get back to where the creator was, and whether there is something newer to get back to. */
@@ -220,6 +229,7 @@ async function load(back = true) {
   const mine = ++turn
   leaving = true
   rest()
+  packed?.()
   const now = back && fresh ? await pack({ tape: true }) : undefined
   if (now) kept = now
   if (!back) kept = undefined
@@ -228,7 +238,7 @@ async function load(back = true) {
     await new Promise(done => addEventListener('visibilitychange', done, { once: true }))
   if (mine !== turn) return
   fresh = !back
-  lost = started = spoken = held = roamed = false
+  lost = started = spoken = held = roamed = trying = false
   errors = []
   // What the creator has marked meanwhile is for their next words.
   if (!back) pins.clear()
@@ -254,46 +264,66 @@ async function load(back = true) {
 /** The script of a page that comes up at all has spoken before the page is complete. */
 const watch = () =>
   game.addEventListener('load', () => {
+    if (leaving) return
     // It may go to another page of its own by itself, more than once.
     if (spoken) return void (spoken = false)
     returning = undefined
     // Without a game there is only the talk.
-    lost = held = true
+    held = true
     notice = 'The page of the game did not come up. The terminal may say why.'
     wrong('The page of the game did not come up.')
     show()
   })
 
 function here(back: boolean) {
+  // The agent's keys have led to another page, and this one has said nothing.
+  if (trying) return void arrived({ is: 'back', off: 0, missed: 0, trial: { words: '', tried: [] } })
   // Some games load themselves again for a new round, and Vite does it for a package that is new to it.
   if (started) {
     held = roamed = false
     errors = []
-    if (returning !== undefined && !back)
-      notice = 'The game has loaded itself again. It starts from the beginning.'
   }
   started = spoken = true
   count(true)
-  if (back) return
-  fresh = true
+  // A window that was opened meanwhile does not know the way there yet.
+  if (back) return void (kept || pack({ tape: true }).then(p => p && ([kept, fresh] = [p, false])))
+  if (returning !== undefined) {
+    lost = true
+    notice =
+      'The game has loaded itself again on the way to where you were. It stands near its beginning, until you play on from there.'
+  }
   returning = undefined
+  // The way to where they were is kept until they play on from here.
+  fresh ||= !lost
   look(WATCHED)
 }
 
 function wrong(text: string) {
   if (errors.length < 50) errors.push(text)
   // The first of many counts. Some games have one in every frame.
-  if (returning === undefined && !(started && watching)) look(started ? WATCHED : 0)
+  if (returning === undefined) look(started ? WATCHED : 0)
 }
 
 /** The game is there, with these errors so far. */
-const up = (more: { off?: number; missed?: number; picture?: string; words?: string } = {}) =>
+const up = (more: Omit<Extract<Action, { do: 'loaded' }>, 'do' | 'load' | 'errors'> = {}) =>
   act({ do: 'loaded', load: state.load, errors: errors.splice(0), ...more })
 
-async function arrived(off: number | undefined, missed: number) {
+async function arrived({ off, missed, trial }: Extract<FromGame, { is: 'back' }>) {
   const mine = turn
+  if (trial) {
+    // Whatever this page still says, or one that its keys have led to, is not the creator's game.
+    leaving = true
+    game.src = 'about:blank'
+    if (kept && trial.picture) kept.picture = trial.picture
+    await up({ off, missed, ...trial })
+    // The agent looks at what came of it. The creator gets a game that nobody else has played with.
+    if (mine === turn) void load()
+    return
+  }
   lost = off === undefined
-  if (lost) notice = 'The game did not get back to where you were. It stands where it stopped.'
+  if (lost)
+    notice =
+      'The game did not get back to where you were. It stands where it stopped, and what it saves from here on is not kept.'
   else if (off! > NEAR)
     notice = `The game went another way this time. Its camera is ${off!.toFixed(1)} away from where it was.`
   else if (missed)
@@ -303,23 +333,24 @@ async function arrived(off: number | undefined, missed: number) {
   returning = undefined
   if (kept && picture && !lost) kept.picture = picture
   show()
-  await up({ off, missed, picture: lost ? undefined : picture, words: moment?.words })
+  await up({ off, missed, picture, words: moment?.words })
 }
 
 // ---- The host ----
 async function act(action: Action) {
   const headers = { 'content-type': 'application/json', 'x-key': window.__key }
+  const own = action.do !== 'tape' && action.do !== 'loaded'
+  if (own) problem = undefined
+  let bad: string | undefined
   try {
     const reply = await fetch('/act', { method: 'POST', headers, body: JSON.stringify(action) })
-    const { problem } = (await reply.json()) as { problem?: string }
-    if (problem) notice = problem
-    show()
-    return !problem
+    bad = ((await reply.json()) as { problem?: string }).problem
   } catch {
-    notice = 'The editor has ended. Start it again in the terminal.'
-    show()
-    return false
+    bad = 'The editor has ended. Start it again in the terminal.'
   }
+  if (bad) problem = bad
+  show()
+  return !bad
 }
 
 const host = new EventSource(`/state?key=${window.__key}`)
@@ -367,7 +398,7 @@ async function say(choice?: string) {
   const mine = { pins: all.map(a => a.pin), pictures: all.flatMap(a => a.picture ?? []).slice(0, 8), on }
   show()
   const p = await pack({ models: state.models })
-  if (await act({ do: 'say', text: text.trim() || 'Here.', ...mine, pack: p })) {
+  if (await act({ do: 'say', to: wish?.id, text: text.trim() || 'Here.', ...mine, pack: p })) {
     if (choice === undefined && words.value.startsWith(written))
       words.value = words.value.slice(written.length).trimStart()
     on = false
@@ -460,7 +491,7 @@ function wishOf(wish: Wish) {
     buttons.push(
       h('button', { class: 'quiet', 'aria-pressed': String(on), onclick: goOn }, 'Go on with this'),
     )
-  if ((changes.length || wish.finished) && !now) {
+  if ((changes.length || wish.finished || wish.unkept) && !now) {
     const step = () => busy() || void act({ do: wish.undone ? 'redo' : 'undo', id })
     // Of one that was finished before, only what has come since is taken back.
     const way = wish.undone ? 'Bring back' : wish.finished ? 'Undo this round' : 'Undo'
@@ -524,15 +555,19 @@ function show() {
       : 'What should be different? Click things in the game to point at them.'
   send.textContent = asking ? 'Answer' : 'Send'
   send.disabled = !!works || busy()
-  note.textContent = gone ? 'The editor has ended. Start it again in the terminal.' : notice
+  note.textContent = gone
+    ? 'The editor has ended. Start it again in the terminal.'
+    : [problem, notice].filter(Boolean).join(' ')
   document.querySelector('#hint')!.textContent = works
     ? 'You can play on meanwhile.'
     : `${state.agent} changes the game’s own files.`
   // Its buttons stay the same ones, as a click on one that is replaced meanwhile is lost.
-  far.textContent = returning
-    ? `Playing back to where you were: ${Math.round(returning * 100)} %`
-    : 'Loading the changed game'
-  if (returning) bar.value = returning
+  far.textContent = trying
+    ? 'Trying it out for the agent'
+    : returning
+      ? `Playing back to where you were: ${Math.round(returning * 100)} %`
+      : 'Loading the changed game'
+  if (returning && !trying) bar.value = returning
   else bar.removeAttribute('value')
   halt.hidden = !works
   chips.replaceChildren(

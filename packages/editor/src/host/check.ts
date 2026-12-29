@@ -49,21 +49,41 @@ function model(bytes: Buffer) {
 
 /** The project's own type errors, or nothing if it has no type check. `notes`: where the check keeps what it knows, so
  *  that the next one is fast. Two at once would spoil them. */
-export function types(root: string, notes: string, stop: AbortSignal): Promise<string[] | undefined> {
+export async function types(root: string, notes: string, stop: AbortSignal): Promise<string[] | undefined> {
   const tsc = compiler(root)
-  if (stop.aborted || !tsc || !existsSync(join(root, 'tsconfig.json'))) return Promise.resolve(undefined)
-  return new Promise(done => {
-    const args = ['--noEmit', '--pretty', 'false', '--incremental', '--tsBuildInfoFile', notes, '-p', '.']
-    const child = spawn(process.execPath, [tsc, ...args], { cwd: root, signal: stop })
-    let text = ''
-    child.stdout.setEncoding('utf8').on('data', (d: string) => (text += d))
-    const late = setTimeout(() => child.kill(), 60_000)
-    child.on('error', () => done(undefined))
-    child.on('close', code => {
-      clearTimeout(late)
-      done(code === null ? undefined : text.split('\n').filter(l => /error TS\d+/.test(l)))
+  if (stop.aborted || !tsc || !existsSync(join(root, 'tsconfig.json'))) return
+  const run = (...args: string[]) =>
+    new Promise<string | undefined>(done => {
+      const child = spawn(process.execPath, [tsc, ...args], { cwd: root, signal: stop })
+      let text = ''
+      child.stdout.setEncoding('utf8').on('data', (d: string) => (text += d))
+      const late = setTimeout(() => child.kill(), 60_000).unref()
+      child.on('error', () => done(undefined))
+      child.on('close', code => {
+        clearTimeout(late)
+        done(code === null ? undefined : text)
+      })
     })
-  })
+  const out = new Set<string>()
+  for (const [i, part] of parts(await run('--showConfig', '-p', '.')).entries()) {
+    const args = ['--noEmit', '--pretty', 'false', '--incremental', '--tsBuildInfoFile', `${notes}${i || ''}`]
+    const text = await run(...args, '-p', part)
+    if (text === undefined) return
+    for (const l of text.split('\n')) if (/error TS\d+/.test(l)) out.add(l)
+  }
+  return [...out]
+}
+
+/** Some projects only name others in their configuration, as Vite's templates for React do. */
+function parts(config = ''): string[] {
+  try {
+    const { files, include, references } = JSON.parse(config)
+    if (!files?.length && !include && references?.length)
+      return references.map((r: { path: string }) => r.path)
+  } catch {
+    // It says what is wrong with it when it is run.
+  }
+  return ['.']
 }
 
 /** The one that the project would use. In a workspace it lies further up. */

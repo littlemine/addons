@@ -16,6 +16,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { chromium } from 'playwright-core'
+import { Stopped } from '../src/host/agent.ts'
 import { edit } from '../src/host/edit.ts'
 
 const three = dirname(createRequire(import.meta.url).resolve('three'))
@@ -38,17 +39,27 @@ const filesOf = root =>
     .sort()
     .map(f => `${f} ${createHash('sha256').update(readFileSync(f)).digest('hex')}`)
 
-/** Asks for a place first, then makes the player bigger. */
+/** Asks for a place first, then makes the player bigger, and wants to see it run. */
 function agent(root) {
   const heard = []
   const file = join(root, 'main.js')
+  let end
+  let say
   return {
     heard,
     async turn({ text, pictures }) {
       heard.push({ text, pictures })
+      if (text.includes('Run far.')) {
+        writeFileSync(file, readFileSync(file, 'utf8').replace('* 5 * dt', '* 50 * dt'))
+        return { outcome: 'done', say: 'It runs.', play: [{ keys: ['KeyD'], seconds: 8 }] }
+      }
+      // It looks at that until it is stopped.
+      if (heard.at(-2)?.text.includes('Run far.')) return new Promise((_, fail) => (end = fail))
       if (heard.length === 1)
         return { outcome: 'ask', say: 'Where should it be?', wants: 'place', choices: [] }
-      const size = text.includes('Three times.') || heard.at(-2).text.includes('Three times.') ? 3 : 2
+      // It is content with what it sees.
+      if (text.includes('Hold all this against the wish')) return { outcome: 'done', say }
+      const size = text.includes('Three times.') ? 3 : 2
       const old = readFileSync(file, 'utf8')
       // One object more before those that are placed by chance.
       const hat = size === 3 ? 'scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)))\n' : ''
@@ -58,9 +69,14 @@ function agent(root) {
           .replace(/PLAYER_SIZE = \d/, `PLAYER_SIZE = ${size}`)
           .replace('const crates', `${hat}const crates`),
       )
-      return { outcome: 'done', say: `It is ${size === 3 ? 'three times' : 'twice'} as big.` }
+      const play = [
+        { keys: ['KeyD'], seconds: 1 },
+        size === 3 ? { keys: ['KeyR'], seconds: 3 } : { keys: ['KeyA', 'Mouse'], seconds: 0.5 },
+      ]
+      say = `It is ${size === 3 ? 'three times' : 'twice'} as big.`
+      return { outcome: 'done', say, play }
     },
-    async stop() {},
+    stop: async () => end?.(new Stopped()),
   }
 }
 
@@ -180,13 +196,21 @@ async function run(browser, build, port) {
     await page.keyboard.type('Here.')
     await page.keyboard.press('Enter')
     await page.waitForSelector('text=It is twice as big.', { timeout: 60_000 })
-    const [first, second] = standIn.heard
+    const [first, second, third] = standIn.heard
     assert.match(first.text, /Group "player" > Mesh.*main\.js:3\d/)
     assert.match(second.text, /Mesh "ground"/)
     assert.ok(first.pictures.length === 2 && first.pictures.every(p => p.startsWith('/9j/')))
     assert.equal(editor.desk.state.wishes.length, 1, 'two rounds are one wish')
 
-    // The changed game is where the creator was.
+    // The agent has seen it run to the right and half the way back.
+    assert.equal(third.pictures.length, 4)
+    const ways = third.text.matchAll(/That is ([\d.]+) from.* on the way is ([\d.]+)\./g)
+    const [[, net, far], [, less]] = [...ways].map(w => w.map(Number))
+    assert.ok(net > 4 && net < 6 && far >= net && less > 1.5 && less < 3.5, `it ran ${net}, ${less}`)
+    assert.match(third.text, /KeyA and Mouse down for 0\.\d+ s, picture 4\./)
+
+    // The changed game is where the creator was. Nothing that the agent has played is in it, or kept.
+    await page.waitForFunction(() => !document.body.classList.contains('returning'))
     const back = await game()
     assert.equal(back.size, 2)
     alike({ ...back, size: 1, longest: 0 }, { ...there, longest: 0 })
@@ -196,6 +220,7 @@ async function run(browser, build, port) {
     await page.keyboard.type('Three times.')
     await page.keyboard.press('Enter')
     await page.waitForSelector('text=It is three times as big.', { timeout: 60_000 })
+    await page.waitForFunction(() => !document.body.classList.contains('returning'))
     alike(
       { ...(await game()), size: 1, longest: 0 },
       { ...there, longest: 0 },
@@ -203,6 +228,9 @@ async function run(browser, build, port) {
     )
     assert.equal((await game()).size, 3)
     assert.equal(editor.desk.state.wishes.length, 1)
+    // One of the agent's keys has lost it the round. That was not the creator's.
+    assert.match(standIn.heard.at(-1).text, /not to the end[\s\S]*KeyD down for 1[\s\S]*KeyR down for /)
+    assert.equal(await frame().evaluate(() => window.lost()), 0)
 
     // One step back, and every file is as it was.
     await page.click('text=Undo')
@@ -210,6 +238,16 @@ async function run(browser, build, port) {
     await page.waitForFunction(() => !document.body.classList.contains('returning'))
     alike({ ...(await game()), longest: 0 }, { ...there, longest: 0 })
     assert.deepEqual(filesOf(root), before, 'nothing of the editor is left in the project')
+
+    // The creator stops the agent while it plays, or while it looks at what came of that.
+    await page.fill('textarea', 'Run far.')
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('text=Trying it out for the agent')
+    await page.click('#cover >> text=Stop the change').catch(() => page.click('.doing >> text=Stop'))
+    await page.waitForSelector('text=Stopped. Nothing of it is in the game.')
+    await page.waitForFunction(() => !document.body.classList.contains('returning'))
+    alike({ ...(await game()), longest: 0 }, { ...there, longest: 0 }, 'a stopped trial leaves nothing')
+    assert.deepEqual(filesOf(root), before)
     assert.deepEqual(errors, [])
   } catch (e) {
     await page.screenshot({ path: join(tmpdir(), `editor-${build}.png`) })
