@@ -379,3 +379,8 @@ progress {
     transition: none !important;
   }
 }
+
+#over {
+  margin: 40vh auto 0;
+  text-align: center;
+}
