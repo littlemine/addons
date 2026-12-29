@@ -92,7 +92,7 @@ function alike(now, before, message) {
   assert.deepEqual(settle(now, before), before, message)
 }
 
-async function run(browser, build, port) {
+async function run(browser, build, port, dense) {
   const root = project(build)
   const home = mkdtempSync(join(tmpdir(), 'editor-home-'))
   const before = filesOf(root)
@@ -104,7 +104,7 @@ async function run(browser, build, port) {
     agent: standIn,
     home,
   })
-  const page = await browser.newPage({ viewport: { width: WIDE, height: HIGH } })
+  const page = await browser.newPage({ viewport: { width: WIDE, height: HIGH }, deviceScaleFactor: dense })
   page.setDefaultTimeout(15_000)
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
@@ -304,7 +304,8 @@ const browser = await chromium.launch({
 try {
   const runs = ['three.webgpu.js', 'three.module.js'].map(async (build, i) => {
     const from = performance.now()
-    await run(browser, build, 5470 + i * 10)
+    // One of them on a screen with twice as many pixels as the game draws.
+    await run(browser, build, 5470 + i * 10, 1 + i)
     console.log(
       `${build}: played, paused, changed, brought back (${Math.round(performance.now() - from)} ms)`,
     )

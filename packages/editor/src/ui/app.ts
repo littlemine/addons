@@ -348,7 +348,7 @@ async function arrived({ off, missed, trial }: Extract<FromGame, { is: 'back' }>
     notice = `The game went another way this time. Its camera is ${off!.toFixed(1)} away from where it was.`
   else if (missed)
     notice = 'The game went another way this time. Some of what you clicked or typed is not there any more.'
-  const { picture, near, moment } = (await pack({ near: true })) ?? {}
+  const { picture, near, moment } = (await pack({ near: current(state)?.stage === 'trying' })) ?? {}
   if (mine !== turn) return
   returning = undefined
   if (kept && picture && !lost) kept.picture = picture

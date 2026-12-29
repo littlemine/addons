@@ -358,6 +358,7 @@ test('a plain page is served with the script, and nothing outside its folder is'
     'secret.txt': 'no',
     'game/index.html': '<head></head>',
     'game/a b.js': '1\n2',
+    'game/shut.js': 'nobody may read it',
     'game/.env': 'KEY',
   })
   const root = join(all.root, 'game')
@@ -371,7 +372,9 @@ test('a plain page is served with the script, and nothing outside its folder is'
   })
   t.after(() => game.close())
   const ask = (path, headers) => text(new URL(path, game.url), headers)
-  assert.deepEqual(await page(game.url), [200, '<head><script>X</script></head>'])
+  chmodSync(join(root, 'shut.js'), 0)
+  await ask('/shut.js').catch(() => {})
+  assert.deepEqual(await page(game.url), [200, '<head><script>X</script></head>'], 'it goes on after that')
   assert.deepEqual(await ask('/'), [200, '<head></head>'], 'only a page in a frame gets it')
   assert.deepEqual(await ask('/', { 'sec-fetch-dest': 'document' }), [200, '<head></head>'])
   const raw = headers => new Promise(done => get(game.url, { headers }, answer => done(answer.resume())))

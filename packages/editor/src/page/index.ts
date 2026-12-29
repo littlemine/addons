@@ -303,10 +303,17 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
 
   const marks = () => tell({ is: 'marks', pins: places() })
 
-  /** What is around a place. If the screen shows less than the agent can see, the game is drawn larger there. */
+  /** How many pixels the game draws for one of the page. */
+  function fine(): number {
+    const canvas = stage.main()?.renderer.domElement
+    const { width } = canvas?.getBoundingClientRect() ?? {}
+    return Math.min(Math.max(1, width ? canvas!.width / width : devicePixelRatio), LARGER)
+  }
+
+  /** What is around a place. If the game shows less there than the agent can see, it is drawn larger. */
   function piece(n: number, x: number, y: number): string | undefined {
     const camera = look.camera()
-    const by = LARGER / Math.min(devicePixelRatio, LARGER)
+    const by = LARGER / fine()
     if (!camera || by === 1) return picture([{ n, x, y }], { x, y })
     const box = camera.view.renderer.domElement.getBoundingClientRect()
     camera.glass = { x: (x - box.left) / box.width, y: (y - box.top) / box.height, by }
@@ -337,7 +344,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     around?: { x: number; y: number },
   ): string | undefined {
     if (stage.main()) sharpen(around ? SHARP / 2 : SHARP)
-    const by = around ? Math.min(devicePixelRatio, LARGER) : Math.min(1, WIDE / innerWidth)
+    const by = around ? fine() : Math.min(fine(), WIDE / innerWidth)
     const from = (at: number, whole: number) => Math.max(0, Math.min(at - PIECE / by / 2, whole - PIECE / by))
     const [left, top] = around ? [from(around.x, innerWidth), from(around.y, innerHeight)] : [0, 0]
     const sheet = document.createElement('canvas')

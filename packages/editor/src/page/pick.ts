@@ -67,11 +67,12 @@ const isSky = (m: Material | undefined) =>
 const isGlow = (m: Material | undefined) => !!m && m.blending === ADDITIVE && !m.depthWrite
 const isAway = (m: Material | undefined) => !m || m.visible === false || (m.transparent && m.opacity < 0.05)
 /** Glass, smoke, fire and some signs leave no depth. */
-const isThin = (o: Object3D) => materialsOf(o).some(m => m && !m.depthWrite && !isAway(m))
+const isThin = (o: Object3D) => materialsOf(o).some(m => m && !m.depthWrite && !isAway(m) && !isGlow(m))
 
 export class Picker {
   private readonly stage: Stage
   private readonly made: Made
+  private readonly spheres = new WeakMap<Object3D, InstancedMesh['boundingSphere']>()
   constructor(stage: Stage, made: Made) {
     this.stage = stage
     this.made = made
@@ -102,16 +103,21 @@ export class Picker {
   }
 
   private ask(o: Object3D, caster: Raycaster, hits: Intersection[]) {
-    // Many copies keep a sphere around where they were when it was first asked for.
-    const many = o as InstancedMesh
+    // Some keep a sphere around them from when they were first asked. Many copies have moved on since then. The game's
+    // own one, or none, is put back.
+    const many = o as InstancedMesh & { isBatchedMesh?: boolean }
     const { boundingSphere } = many
-    if (many.isInstancedMesh && boundingSphere) many.boundingSphere = null
+    if (many.isInstancedMesh || many.isBatchedMesh) many.boundingSphere = null
+    else if (boundingSphere === null) many.boundingSphere = this.spheres.get(o) ?? null
     try {
       o.raycast(caster as never, hits)
     } catch {
       // Some objects can't be asked this way. The picture finds them.
     } finally {
-      if (many.isInstancedMesh && boundingSphere) many.boundingSphere = boundingSphere
+      if (boundingSphere !== undefined) {
+        this.spheres.set(o, many.boundingSphere)
+        many.boundingSphere = boundingSphere
+      }
     }
   }
 

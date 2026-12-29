@@ -12,7 +12,7 @@ import {
 } from 'node:http'
 import { SourceMap } from 'node:module'
 import { connect } from 'node:net'
-import type { Duplex } from 'node:stream'
+import { type Duplex, pipeline } from 'node:stream'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
@@ -460,11 +460,12 @@ function files(
     if (first > last) return void response.writeHead(416, { 'content-range': `bytes */${found.size}` }).end()
     const range = `bytes ${first}-${last}/${found.size}`
     response.writeHead(206, { ...head, 'content-range': range, 'content-length': last - first + 1 })
-    createReadStream(file, { start: first, end: last }).pipe(response)
+    pipeline(createReadStream(file, { start: first, end: last }), response, () => {})
     return
   }
   response.writeHead(200, { ...head, 'content-length': found.size })
-  createReadStream(file).pipe(response)
+  // A file can be gone by now, or the page: neither ends the editor.
+  pipeline(createReadStream(file), response, () => {})
 }
 
 export function shut(server: Server): Promise<void> {

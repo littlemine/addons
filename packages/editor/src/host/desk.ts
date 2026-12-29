@@ -410,7 +410,7 @@ export class Desk {
     if (!asked) this.tried = !!known || this.changed
     // What broke off has to work in the game before it counts as finished, even if the agent has no more to do for it.
     if (!known) this.untried = false
-    else if (asked ? !heard : !finished) this.untried = known.changes.length > 0
+    else if (asked ? !heard : !over) this.untried = known.changes.length > 0
     const earlier = known && !heard ? [past(known)] : []
     if (known && !this.fine(known)) earlier.push(`This is still wrong with it:\n${known.open!.join('\n')}`)
     let wish = known

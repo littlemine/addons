@@ -535,6 +535,26 @@ test('an old error that nobody had seen yet is laid to the agent only once', asy
   assert.equal(heard.length, 3)
 })
 
+test('a question about a wish that still has an error is only answered', async t => {
+  const { desk, heard, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', done('Bigger.')),
+      () => done('It misses a sound.'),
+      () => done('The file 7 is not there.'),
+    ],
+    () => ({ errors: ['no such sound: 7'] }),
+  )
+  await say('Bigger.')
+  await until('done')
+  const { load } = desk.state
+  await say('Why does it say that?', { on: true })
+  const wish = await until('done')
+  assert.deepEqual([heard.length, desk.state.load], [3, load])
+  assert.match(heard[2], /still wrong with it:\nno such sound: 7/)
+  assert.deepEqual([wish.said.at(-1).text, wish.open], ['The file 7 is not there.', ['no such sound: 7']])
+})
+
 test('what a failed wish leaves broken is not how the game always was', async t => {
   const wrong = () => ({ errors: ['size is not defined'] })
   const { desk, heard, say, until } = setup(
