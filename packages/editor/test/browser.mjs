@@ -1,0 +1,227 @@
+// The editor around a small game in a real browser, with both renderers of three.js. An agent is stood in for, so that
+// the test needs none. WEBGPU_BROWSER_PATH names a browser if Chrome is not where it usually is.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { chromium } from 'playwright-core'
+import { edit } from '../src/host/edit.ts'
+
+const three = dirname(createRequire(import.meta.url).resolve('three'))
+const [WIDE, HIGH] = [1100, 640]
+
+function project(build) {
+  const root = mkdtempSync(join(tmpdir(), 'editor-game-'))
+  cpSync(join(import.meta.dirname, 'fixtures/game'), root, { recursive: true })
+  mkdirSync(join(root, 'three'))
+  for (const f of readdirSync(three))
+    if (/^three\.\w+\.js$/.test(f)) copyFileSync(join(three, f), join(root, 'three', f))
+  const page = join(root, 'index.html')
+  writeFileSync(page, readFileSync(page, 'utf8').replace('THREE_BUILD', build))
+  return root
+}
+const filesOf = root =>
+  readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(e => e.isFile())
+    .map(e => join(e.parentPath, e.name))
+    .sort()
+    .map(f => `${f} ${createHash('sha256').update(readFileSync(f)).digest('hex')}`)
+
+/** Asks for a place first, then makes the player bigger. */
+function agent(root) {
+  const heard = []
+  const file = join(root, 'main.js')
+  return {
+    heard,
+    async turn({ text, pictures }) {
+      heard.push({ text, pictures })
+      if (heard.length === 1)
+        return { outcome: 'ask', say: 'Where should it be?', wants: 'place', choices: [] }
+      const size = text.includes('Three times.') || heard.at(-2).text.includes('Three times.') ? 3 : 2
+      writeFileSync(file, readFileSync(file, 'utf8').replace(/PLAYER_SIZE = \d/, `PLAYER_SIZE = ${size}`))
+      return { outcome: 'done', say: `It is ${size === 3 ? 'three times' : 'twice'} as big.` }
+    },
+    async stop() {},
+  }
+}
+
+/** The same, to the millimetre. */
+function alike(now, before, message) {
+  const settle = (a, b) => {
+    if (typeof a === 'number') return Math.abs(a - b) < 1e-3 ? b : a
+    if (Array.isArray(a)) return a.map((v, i) => settle(v, b?.[i]))
+    return a && typeof a === 'object'
+      ? Object.fromEntries(Object.entries(a).map(([k, v]) => [k, settle(v, b[k])]))
+      : a
+  }
+  assert.deepEqual(settle(now, before), before, message)
+}
+
+async function run(browser, build, port) {
+  const root = project(build)
+  const home = mkdtempSync(join(tmpdir(), 'editor-home-'))
+  const before = filesOf(root)
+  const standIn = agent(root)
+  const editor = await edit({
+    target: root,
+    port,
+    setup: { agent: 'claude', programs: [] },
+    agent: standIn,
+    home,
+  })
+  const page = await browser.newPage({ viewport: { width: WIDE, height: HIGH } })
+  page.setDefaultTimeout(15_000)
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', m => m.type() === 'error' && errors.push(m.text()))
+  try {
+    await page.goto(editor.url)
+    const frame = () => page.frames().find(f => f.url().startsWith(editor.game) && f.parentFrame())
+    const game = () => frame().evaluate(() => window.game())
+    const wait = ms => page.waitForTimeout(ms)
+    const picture = async () =>
+      (await page.screenshot({ clip: { x: 200, y: 60, width: 400, height: 480 } })).toString('base64')
+    /** How much two pictures differ, from 0 to 255. */
+    const unlike = (...pictures) =>
+      page.evaluate(async all => {
+        const [a, b] = await Promise.all(
+          all.map(async data => {
+            const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+            const paper = new OffscreenCanvas(image.width, image.height).getContext('2d')
+            paper.drawImage(image, 0, 0)
+            return paper.getImageData(0, 0, image.width, image.height).data
+          }),
+        )
+        return a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length
+      }, pictures)
+    await frame().waitForFunction(() => window.game?.().crates.length > 2)
+
+    // It is played with its own keys.
+    await page.mouse.move(400, 300)
+    await frame().evaluate(() => window.focus())
+    await page.keyboard.down('KeyD')
+    await wait(600)
+    await page.keyboard.up('KeyD')
+    await wait(500)
+    const played = await game()
+    assert.ok(played.player[0] > 1.5, `the player went to ${played.player[0]}`)
+
+    // Paused, nothing of it moves, whatever the creator does.
+    await page.keyboard.press('Backquote')
+    await wait(200)
+    const held = await game()
+    const still = await picture()
+    await page.keyboard.down('KeyW')
+    await wait(500)
+    await page.keyboard.up('KeyW')
+    alike(await game(), held, 'a paused game stands still')
+    assert.ok((await unlike(await picture(), still)) > 5, 'the creator flies')
+    await page.click('#home')
+    await wait(200)
+    assert.ok((await unlike(await picture(), still)) < 0.1, 'the game’s own view is the same as before')
+
+    // The window gets another size, and the held picture fills it. The ground is in both corners below.
+    const corner = async (x, y) => unlike(await dot(x, y), await dot(40, HIGH - 40))
+    const dot = async (x, y) =>
+      (await page.screenshot({ clip: { x, y, width: 8, height: 8 } })).toString('base64')
+    await page.setViewportSize({ width: WIDE + 200, height: HIGH + 80 })
+    await page.click('#fold')
+    await wait(400)
+    assert.ok((await corner(WIDE + 150, HIGH - 40)) < 40, 'no part of a larger window stays empty')
+    await page.click('#fold')
+    await page.setViewportSize({ width: WIDE, height: HIGH })
+    await wait(300)
+    assert.ok((await unlike(await picture(), still)) < 0.1, 'and back')
+
+    // It goes on as if nothing had happened.
+    await page.click('text=Play on')
+    await wait(400)
+    const after = await game()
+    // The pause took longer than a second. A slow start of the game is its own affair.
+    assert.ok(after.longest < Math.max(0.6, held.longest + 0.01), `a step of ${after.longest} s`)
+    assert.ok(after.crates.length >= held.crates.length)
+
+    // A wish of two rounds.
+    await page.keyboard.press('Backquote')
+    await wait(200)
+    const there = await game()
+    await page.mouse.click(20, 18)
+    await page.waitForSelector('.chip >> text=/after \\d+ s/')
+    await page.click('.chip button')
+    await page.mouse.click(WIDE / 2, HIGH * 0.5)
+    await page.waitForSelector('.chip')
+    await page.keyboard.type('Twice as big, and over there.')
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('text=Where should it be?')
+    await page.mouse.click(300, 560)
+    await page.waitForSelector('.chip')
+    await page.keyboard.type('Here.')
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('text=It is twice as big.', { timeout: 60_000 })
+    const [first, second] = standIn.heard
+    assert.match(first.text, /Group "player" > Mesh.*main\.js:3\d/)
+    assert.match(second.text, /Mesh "ground"/)
+    assert.ok(first.pictures.length === 2 && first.pictures.every(p => p.startsWith('/9j/')))
+    assert.equal(editor.desk.state.wishes.length, 1, 'two rounds are one wish')
+
+    // The changed game is where the creator was.
+    const back = await game()
+    assert.equal(back.size, 2)
+    alike({ ...back, size: 1, longest: 0 }, { ...there, longest: 0 })
+
+    // It was not enough yet.
+    await page.click('text=Go on with this')
+    await page.keyboard.type('Three times.')
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('text=It is three times as big.', { timeout: 60_000 })
+    assert.equal((await game()).size, 3)
+    assert.equal(editor.desk.state.wishes.length, 1)
+
+    // One step back, and every file is as it was.
+    await page.click('text=Undo')
+    await page.waitForFunction(() => document.body.classList.contains('returning'))
+    await page.waitForFunction(() => !document.body.classList.contains('returning'))
+    alike({ ...(await game()), longest: 0 }, { ...there, longest: 0 })
+    assert.deepEqual(filesOf(root), before, 'nothing of the editor is left in the project')
+    assert.deepEqual(errors, [])
+  } catch (e) {
+    await page.screenshot({ path: join(tmpdir(), `editor-${build}.png`) })
+    console.error(`${build}: ${errors.join('\n')}`)
+    throw e
+  } finally {
+    await page.close()
+    await editor.close()
+    for (const d of [root, home]) rmSync(d, { recursive: true, force: true })
+  }
+}
+
+const executablePath = process.env.WEBGPU_BROWSER_PATH
+const channel = process.env.WEBGPU_BROWSER_CHANNEL ?? (process.platform === 'win32' ? 'msedge' : 'chrome')
+const browser = await chromium.launch({
+  ...(executablePath ? { executablePath } : { channel }),
+  args: ['--mute-audio'],
+})
+try {
+  const runs = ['three.webgpu.js', 'three.module.js'].map(async (build, i) => {
+    const from = performance.now()
+    await run(browser, build, 5470 + i * 10)
+    console.log(
+      `${build}: played, paused, changed, brought back (${Math.round(performance.now() - from)} ms)`,
+    )
+  })
+  // Both to their end, so that nothing of either is left behind.
+  for (const { reason } of await Promise.allSettled(runs)) if (reason) throw reason
+} finally {
+  await browser.close()
+}

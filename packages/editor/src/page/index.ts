@@ -1,0 +1,493 @@
+// Runs before the first script of the game, in the game's own page, and only when the editor has opened that page.
+// It takes the clock, the input and three.js in hand. The game's files know nothing of it.
+import type { Camera } from 'three/webgpu'
+import type { FromGame, Moment, Pack, Start, Tape, ToGame } from '../messages.ts'
+import { Input, at } from './input.ts'
+import { FreeCamera } from './camera.ts'
+import { Look } from './look.ts'
+import { Made } from './made.ts'
+import { type Hit, Picker } from './pick.ts'
+import { over, wordsOf } from './over.ts'
+import { modelOf } from './shape.ts'
+import { Sight } from './sight.ts'
+import { Sound } from './sound.ts'
+import { Stage } from './stage.ts'
+import { Stores } from './store.ts'
+import { playBack } from './tape.ts'
+import { type Browser, Time, dateOf, randomFrom } from './time.ts'
+import { Vector3 } from 'three/src/math/Vector3.js'
+import { Quaternion } from 'three/src/math/Quaternion.js'
+
+declare global {
+  interface Window {
+    __threertEditor?: Start
+  }
+}
+
+/** A tape of more steps than this is not kept: it would take longer to play than to get there by hand. */
+const MOST_STEPS = 200_000
+/** The wide side of a picture for the agent, and the side of a piece around a click. */
+const WIDE = 1024
+const PIECE = 480
+/** Many a game makes its picture out of the last ones. After so many it is as sharp as it gets. On a slow computer, so
+ *  many milliseconds have to do. */
+const SHARP = 32
+const SHARPENING = 1500
+
+const start = window.__threertEditor
+delete window.__threertEditor
+// A page within the game's page is the game's own affair.
+if (start && window.parent !== window && window.parent === window.top) take(start)
+
+function take({ editor, tape }: Start) {
+  const real = {
+    now: performance.now.bind(performance),
+    frame: requestAnimationFrame.bind(window),
+    after: setTimeout.bind(window),
+    cancel: clearTimeout.bind(window),
+    random: Math.random,
+    error: console.error.bind(console),
+  }
+  const tell = (m: FromGame) => window.parent.postMessage(m, editor)
+
+  const stage = new Stage()
+
+  // ---- Time and chance ----
+  const browser: Browser = {
+    now: real.now,
+    epoch: performance.timeOrigin,
+    frame: f => real.frame(f),
+    after: (f, ms) => real.after(f, ms) as unknown as number,
+    cancel: real.cancel,
+    report: e => reportError(e),
+  }
+  const time = new Time(browser)
+  const seed = tape?.seed ?? Math.floor(real.random() * 2 ** 32)
+  if (tape) time.epoch = tape.epoch
+  const chance = randomFrom(seed)
+  let chances = 0
+  performance.now = () => time.now()
+  window.Date = dateOf(Date, () => time.epoch + time.now())
+  // Drawing makes names for textures and the like. Those are none of the game's numbers.
+  Math.random = () => {
+    if (time.idle || stage.drawing) return real.random()
+    chances++
+    return chance()
+  }
+  const own = window as unknown as Record<string, unknown>
+  own.requestAnimationFrame = time.requestFrame
+  own.cancelAnimationFrame = time.cancelFrame
+  own.setTimeout = time.setTimer(false)
+  own.setInterval = time.setTimer(true)
+  own.clearTimeout = own.clearInterval = time.clearTimer
+  if ('requestIdleCallback' in window) {
+    const idle = time.setTimer(false)
+    own.requestIdleCallback = (f: IdleRequestCallback) =>
+      idle(() => f({ didTimeout: false, timeRemaining: () => 8 }), 1)
+    own.cancelIdleCallback = time.clearTimer
+  }
+
+  // ---- What the page keeps between visits ----
+  const stores = new Stores(tape?.store)
+  const store = stores.kept()
+
+  // ---- three.js ----
+  const made = new Made(real.now)
+  stage.onScene = s => made.watch(s)
+  const tools = ((window as { __THREE_DEVTOOLS__?: EventTarget }).__THREE_DEVTOOLS__ ??= new EventTarget())
+  tools.addEventListener('observe', e => {
+    const { detail } = e as CustomEvent
+    if (detail?.load && detail.manager) made.loader(detail)
+    else stage.observe(detail)
+  })
+  const picker = new Picker(stage, made)
+  const sight = new Sight(stage, time)
+  const sound = new Sound()
+
+  time.drawing = () => stage.drawing
+
+  // ---- The tape ----
+  const signs: Tape['signs'] = []
+  time.before = () => {
+    stage.settle()
+    const [, objects = 0, drawn = 0] = signs.at(-1) ?? []
+    if (made.count !== objects || chances !== drawn) signs.push([time.steps.length, made.count, chances])
+    if (time.steps.length > MOST_STEPS) time.recording = false
+  }
+  time.after = () => stage.settle()
+
+  // ---- Holding the game ----
+  /** What was clicked, by the number of the mark. The sky has a pixel only. */
+  const pins = new Map<number, { hit?: Hit; x: number; y: number }>()
+  let roamed = false
+  /** The free camera stands where a tape has put it, and the creator has not touched it since. */
+  let placed = false
+  /** So many times the picture has to be drawn again, and whether the camera has moved. */
+  let stale = 0
+  let moved = false
+  /** Many a game hides the pointer. */
+  const pointer = new CSSStyleSheet()
+  pointer.replaceSync('* { cursor: crosshair !important }')
+  const show = (on: boolean) =>
+    (document.adoptedStyleSheets = [
+      ...document.adoptedStyleSheets.filter(s => s !== pointer),
+      ...(on ? [pointer] : []),
+    ])
+  let next = 1
+  let going = false
+  const sharpen = (times = SHARP) => {
+    const late = real.now() + SHARPENING
+    for (let i = 0; i < times && real.now() < late; i++) stage.repeat()
+  }
+
+  window.addEventListener('resize', () => (stale = SHARP))
+  const input = new Input({
+    toggle: () => (time.returning ? undefined : time.held ? void go() : hold()),
+    look: e => (time.returning ? undefined : look.handle(e)),
+    heard: event => time.heard(event),
+    now: () => time.now(),
+  })
+  const look: Look = new Look(stage, {
+    now: real.now,
+    under: (x, y) => {
+      const camera = look.camera()
+      const { point, facing } = (camera && picker.spot(camera, x, y, true)) ?? {}
+      return point && { point, facing }
+    },
+    moved: () => {
+      if (!roamed || placed) tell({ is: 'free', roamed: (roamed = true) })
+      placed = false
+      moved = true
+    },
+    click,
+  })
+
+  function hold() {
+    if (time.held) return
+    stage.settle()
+    time.hold()
+    input.hold()
+    sound.hold()
+    show(true)
+    // A picture in motion comes to rest.
+    stale = SHARP
+    tell({ is: 'held' })
+    marks()
+  }
+
+  async function go() {
+    if (!time.held || time.returning || going) return
+    going = true
+    home()
+    await input.relock()
+    going = false
+    pins.clear()
+    marks()
+    show(false)
+    sound.go()
+    // The clock first: what the creator has let go of meanwhile is let go of now.
+    time.go()
+    input.go()
+    tell({ is: 'going' })
+  }
+
+  function home() {
+    look.home()
+    // Passes that look back at earlier pictures find the game's own again.
+    if (roamed) {
+      sight.choose(undefined)
+      sharpen()
+      tell({ is: 'free', roamed: (roamed = false) })
+    }
+    marks()
+  }
+
+  time.whileHeld = () => {
+    look.frame()
+    if (moved) sight.choose(stage.free)
+    if (moved) stale = SHARP
+    if (!stale) return
+    stale--
+    stage.repeat()
+    if (moved) marks()
+    moved = false
+  }
+
+  function click(x: number, y: number) {
+    const n = next++
+    const camera = look.camera()
+    // Without a picture of three.js, the pixel still says where.
+    const found = camera && picker.pin(camera, x, y, n)
+    const element = over(x, y, camera?.view.renderer.domElement)
+    pins.set(n, { hit: element ? undefined : found?.hits[0], x, y })
+    tell({
+      is: 'pin',
+      pin: { ...(found?.pin ?? { n, pixel: [x / innerWidth, y / innerHeight], things: [] }), element },
+      picture: picture([{ n, x, y }], { x, y }),
+    })
+    marks()
+    stale = SHARP
+  }
+
+  /** Where the marks are on the window, from where the creator looks now. */
+  function places(): { n: number; x: number; y: number }[] {
+    const view = stage.main()
+    const camera = stage.free ?? (pins.size && view ? new FreeCamera(view) : undefined)
+    const box = view?.renderer.domElement.getBoundingClientRect()
+    return [...pins].flatMap(([n, { hit, x, y }]) => {
+      if (!hit || !camera || !box) return [{ n, x, y }]
+      const p = camera.project(hit.point)
+      return p ? [{ n, x: box.left + p[0] * box.width, y: box.top + p[1] * box.height }] : []
+    })
+  }
+
+  function marks() {
+    const camera = stage.free
+    const at = new Map(places().map(({ n, x, y }) => [n, [x, y] as [number, number]]))
+    const all = [...pins].map(([n, { hit }]) => ({
+      n,
+      at: at.get(n),
+      outline: camera && hit && picker.outline(camera, hit),
+    }))
+    tell({ is: 'marks', pins: all })
+  }
+
+  /** The game's picture for the agent, with the clicked places on it. `around`: only a piece of it. */
+  function picture(
+    marked: { n: number; x: number; y: number }[],
+    around?: { x: number; y: number },
+  ): string | undefined {
+    if (stage.main()) sharpen(around ? SHARP / 2 : SHARP)
+    const by = around ? Math.min(devicePixelRatio, 2) : Math.min(1, WIDE / innerWidth)
+    const from = (at: number, whole: number) => Math.max(0, Math.min(at - PIECE / by / 2, whole - PIECE / by))
+    const [left, top] = around ? [from(around.x, innerWidth), from(around.y, innerHeight)] : [0, 0]
+    const sheet = document.createElement('canvas')
+    sheet.width = around ? PIECE : Math.round(innerWidth * by)
+    sheet.height = around ? PIECE : Math.round(innerHeight * by)
+    const paper = sheet.getContext('2d')!
+    paper.setTransform(by, 0, 0, by, -left * by, -top * by)
+    for (const c of document.querySelectorAll('canvas')) {
+      const box = c.getBoundingClientRect()
+      if (box.width && box.height && c.width && c.height)
+        paper.drawImage(c, box.left, box.top, box.width, box.height)
+    }
+    for (const { n, x, y } of marked) {
+      paper.lineWidth = 3
+      paper.strokeStyle = '#fff'
+      paper.fillStyle = '#e6007a'
+      paper.beginPath()
+      paper.arc(x, y, 5, 0, 2 * Math.PI)
+      paper.stroke()
+      paper.fill()
+      paper.beginPath()
+      paper.arc(x + 20, y - 20, 13, 0, 2 * Math.PI)
+      paper.stroke()
+      paper.fill()
+      paper.fillStyle = '#fff'
+      paper.font = 'bold 16px sans-serif'
+      paper.textAlign = 'center'
+      paper.textBaseline = 'middle'
+      paper.fillText(String(n), x + 20, y - 20)
+    }
+    try {
+      return sheet.toDataURL('image/jpeg', 0.85)
+    } catch {
+      // A picture from another site is in it. The browser keeps such a canvas to itself.
+      return
+    }
+  }
+
+  // ---- For the agent ----
+  const triple = (v: Vector3): [number, number, number] =>
+    [v.x, v.y, v.z].map(n => Math.round(n * 1000) / 1000) as never
+  function placeOf(camera: Camera | undefined): number[] | undefined {
+    return camera?.matrixWorld.elements.slice(12, 15)
+  }
+
+  function moment(): Moment {
+    const view = stage.main()
+    const camera = stage.free ?? undefined
+    const at = new Vector3()
+    const ahead = new Vector3(0, 0, -1)
+    if (camera) {
+      at.copy(camera.at)
+      ahead.copy(camera.axis(0, 0, -1))
+    } else if (view) {
+      at.setFromMatrixPosition(view.camera.matrixWorld as never)
+      ahead.transformDirection(view.camera.matrixWorld as never)
+    }
+    const kinds = new Map<string, number>()
+    view?.scene.traverse(o => void kinds.set(o.type, (kinds.get(o.type) ?? 0) + 1))
+    const top = view?.scene.children.slice(0, 40).map(o => o.name || o.type) ?? []
+    return {
+      seconds: Math.round(time.now() / 100) / 10,
+      camera: view && {
+        at: triple(at),
+        ahead: triple(ahead),
+        angle: Math.round((view.camera as { fov?: number }).fov ?? 0) || undefined,
+      },
+      roamed,
+      scene: `${[...kinds].map(([k, n]) => `${n} ${k}`).join(', ')}. At the top: ${top.join(', ')}`,
+      words: wordsOf(document.body).slice(0, 400),
+    }
+  }
+
+  function record(): Tape | undefined {
+    if (!time.recording) return
+    const { free } = stage
+    return {
+      seed,
+      epoch: time.epoch,
+      store,
+      steps: time.steps,
+      signs,
+      end: {
+        time: time.now(),
+        game: placeOf(stage.main()?.camera),
+        free: roamed && free ? [...free.at, ...free.turned] : undefined,
+        zoom: free?.zoom,
+      },
+    }
+  }
+
+  /** What was clicked and is made in code, as model files. */
+  async function models(): Promise<Pack['models']> {
+    const out: Pack['models'] = {}
+    for (const [n, { hit }] of pins) {
+      if (!hit || made.fileOf(hit.object)) continue
+      // Some things can't be written down. The agent does without.
+      const model = await modelOf(hit.object, hit.instance).catch(() => undefined)
+      if (model) out[n] = model
+    }
+    return out
+  }
+
+  async function pack(shapes: boolean, whole: boolean): Promise<Pack> {
+    // The tape ends here. The game that is there now is about to go.
+    if (whole) hold()
+    const out = { moment: moment(), tape: whole ? record() : undefined, picture: picture(places()) }
+    return { ...out, models: shapes ? await models() : {} }
+  }
+
+  // ---- The editor's page ----
+  window.addEventListener(
+    'message',
+    e => {
+      if (e.source !== window.parent || e.origin !== editor) return
+      e.stopImmediatePropagation()
+      const m = e.data as ToGame
+      if (m.do === 'hold') hold()
+      else if (m.do === 'go') void go()
+      else if (m.do === 'home') home()
+      else if (m.do === 'pack') void pack(!!m.models, !!m.tape).then(p => tell({ is: 'pack', pack: p }))
+      else if (m.do === 'unpin') {
+        if (m.n === undefined) pins.clear()
+        else pins.delete(m.n)
+        next = m.next ?? next
+        marks()
+      }
+    },
+    true,
+  )
+
+  // ---- What goes wrong in the game ----
+  const wrong = (text: string) => tell({ is: 'error', text: text.slice(0, 600) })
+  // Vite would put each file that the agent saves into the running game. That one is loaded again when the change is whole.
+  const Socket = window.WebSocket
+  window.WebSocket = new Proxy(Socket, {
+    construct(_, [url, kinds, ...rest], target) {
+      const socket = Reflect.construct(Socket, [url, kinds, ...rest], target) as WebSocket
+      if (kinds === 'vite-hmr')
+        socket.addEventListener('message', e => {
+          const { type, triggeredBy, err } = JSON.parse(e.data)
+          if (type === 'error') wrong(err?.message ?? 'Vite could not serve a file.')
+          else if (type !== 'update' && type !== 'prune' && !(type === 'full-reload' && triggeredBy)) return
+          e.stopImmediatePropagation()
+        })
+      return socket
+    },
+  })
+  window.addEventListener(
+    'error',
+    e => {
+      if (e.message) wrong(`${e.message} (${e.filename}:${e.lineno}:${e.colno})`)
+      else if (e.target && e.target !== window) wrong(`Could not load ${(e.target as HTMLImageElement).src}`)
+    },
+    true,
+  )
+  const pads = navigator.getGamepads?.bind(navigator)
+  if (pads) navigator.getGamepads = () => (time.held || time.returning ? [] : pads())
+  window.addEventListener('unhandledrejection', e => wrong(`Nothing handles: ${e.reason?.stack ?? e.reason}`))
+  console.error = (...args) => {
+    real.error(...args)
+    wrong(args.map(a => (a instanceof Error ? (a.stack ?? a.message) : String(a))).join(' '))
+  }
+
+  // ---- Back to where the creator was ----
+  if (tape) void back(tape)
+  else tell({ is: 'here', back: false })
+
+  async function back(tape: Tape) {
+    let life = 0
+    new PerformanceObserver(list => (life += list.getEntries().length)).observe({
+      type: 'resource',
+      buffered: true,
+    })
+    const channel = new MessageChannel()
+    let wake: (() => void) | undefined
+    channel.port1.onmessage = () => wake?.()
+    const turn = () =>
+      new Promise<void>(done => {
+        wake = done
+        channel.port2.postMessage(0)
+      })
+    time.begin(tape.steps[0]!)
+    // Only the tape speaks to the game now.
+    input.held = true
+    sound.hush(() => time.last)
+    tell({ is: 'here', back: true })
+    const { through, missed } = await playBack(tape, {
+      repeat: step => time.repeat(step, (event, at) => input.hear(event, at)),
+      ready: ([kind, when, , event]) =>
+        kind === 0 ? time.waiting : kind === 1 ? time.rings(when) : !!at(event!.on),
+      begun: () => time.waiting || time.rings(),
+      signs: () => [made.count, chances],
+      left: () => time.left,
+      poll: by => time.poll(by),
+      life: () => life + document.readyState.length,
+      draw: on => (stage.skip = !on),
+      progress: part => tell({ is: 'returning', part }),
+      turn,
+      sleep: ms => new Promise(done => real.after(done, ms)),
+      frame: () => new Promise(done => real.frame(() => done())),
+      now: real.now,
+    })
+    stage.skip = false
+    stores.real()
+    stage.settle()
+    time.end(through === tape.steps.length ? tape.end?.time : undefined)
+    input.hold()
+    sound.unhush()
+    sound.hold()
+    show(true)
+    const { game, free, zoom } = tape.end ?? {}
+    const now = placeOf(stage.main()?.camera)
+    const off =
+      game && now && through === tape.steps.length
+        ? Math.hypot(...now.map((v, i) => v - game[i]!))
+        : undefined
+    const camera = free && look.camera()
+    if (camera) {
+      camera.at.fromArray(free)
+      camera.turned.copy(new Quaternion().fromArray(free, 3))
+      camera.zoom = zoom ?? 1
+      roamed = placed = true
+      sight.choose(camera)
+      stage.repeat()
+      stale = SHARP
+      tell({ is: 'free', roamed })
+    }
+    tell({ is: 'held' })
+    tell({ is: 'back', off, missed })
+  }
+}

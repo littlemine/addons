@@ -1,0 +1,320 @@
+// The game's time. Its frames, timers and clocks run through here, so that they can stand still, go on as if nothing
+// had happened, and run again from a tape.
+import type { Heard, Step } from '../messages.ts'
+
+/** What the browser itself offers, kept before the game's first script runs. */
+export interface Browser {
+  now(): number
+  /** Milliseconds since 1970 when `now()` was 0. */
+  epoch: number
+  frame(f: (at: number) => void): unknown
+  after(f: () => void, ms: number): number
+  cancel(id: number): void
+  /** Tells the page about an error the way an error in a callback does. */
+  report(e: unknown): void
+}
+
+interface Timer {
+  at: number
+  every?: number
+  run(): void
+}
+
+/** Tenths of a millisecond are what browsers give, and they take little room on a tape. */
+const tidy = (ms: number) => Math.round(ms * 10) / 10
+/** So many looks at the clock are kept for one step. A loop that waits for time to pass takes far more. */
+const MOST_READS = 4096
+
+/** In milliseconds. */
+const HAIR = 0.001
+
+export class Time {
+  held = false
+  readonly steps: Step[] = []
+  epoch: number
+  /** Something that runs on each of the screen's frames while the game is held. */
+  whileHeld?: () => void
+  /** Runs around every step, whether it is played or comes from a tape. */
+  before?: () => void
+  after?: () => void
+  recording = true
+  /** Whether a picture is being drawn. What three.js asks the clock for then is not on the tape, as a tape leaves most
+   *  pictures out. */
+  drawing = () => false
+
+  private readonly browser: Browser
+  private readonly frames = new Map<number, FrameRequestCallback>()
+  private readonly timers = new Map<number, Timer>()
+  private ids = 0
+  private armed?: number
+  private away = 0
+  private latest = 0
+  private lastFrame = 0
+  /** What the game does now, or did last: what it goes on with by itself belongs to that. */
+  private step?: Step
+  private given?: { step: Step; next: number }
+
+  constructor(browser: Browser) {
+    this.browser = browser
+    this.epoch = Math.round(browser.epoch)
+    this.open([3, 0, []])
+    browser.frame(this.tick)
+  }
+
+  /** What the game's clock says. */
+  now(): number {
+    if (this.drawing())
+      return this.given || this.held
+        ? this.latest
+        : Math.max(this.latest, tidy(this.browser.now() - this.away))
+    if (this.given) {
+      const { step, next } = this.given
+      this.given.next++
+      // A game that looks more often than it did sees time go on, so that no loop waits forever.
+      this.latest = next < step[2].length ? step[2][next]! : this.latest + 0.1
+      return this.latest
+    }
+    if (!this.held) this.latest = Math.max(this.latest, tidy(this.browser.now() - this.away))
+    if (this.step && this.step[2].length < MOST_READS) this.step[2].push(this.latest)
+    return this.latest
+  }
+
+  /** Whether the game is held and does nothing. */
+  get idle() {
+    return this.held && !this.step
+  }
+
+  /** What the clock showed when it was looked at last. */
+  get last() {
+    return this.latest
+  }
+
+  /** Time stands still from here on, at the game's last look at it. Call it between two steps. */
+  hold() {
+    if (this.held) return
+    this.step = undefined
+    this.held = true
+    this.disarm()
+  }
+
+  go() {
+    if (!this.held) return
+    this.away = this.browser.now() - this.latest
+    this.held = false
+    this.arm()
+  }
+
+  // ---- What the game calls ----
+
+  requestFrame = (f: FrameRequestCallback): number => {
+    this.frames.set(++this.ids, f)
+    return this.ids
+  }
+  cancelFrame = (id: number) => void this.frames.delete(id)
+
+  setTimer =
+    (every: boolean) =>
+    (f: unknown, ms?: unknown, ...args: unknown[]): number => {
+      const wait = Math.max(every ? 1 : 0, Number(ms) || 0)
+      const run = () => {
+        if (typeof f === 'function') f.apply(globalThis, args)
+        // biome-ignore lint/security/noGlobalEval: this is what a browser does with a timer that is a text.
+        else globalThis.eval(String(f))
+      }
+      this.timers.set(++this.ids, { at: this.now() + wait, every: every ? wait : undefined, run })
+      this.arm()
+      return this.ids
+    }
+  clearTimer = (id: unknown) => void this.timers.delete(Number(id))
+
+  // ---- Steps ----
+
+  private tick = (at: number) => {
+    this.browser.frame(this.tick)
+    if (this.given) return
+    if (this.held) return this.whileHeld?.()
+    if (!this.frames.size) return
+    this.lastFrame = Math.max(this.lastFrame, tidy(at - this.away))
+    this.open([0, this.lastFrame, []])
+    this.runFrames(this.lastFrame)
+    this.after?.()
+  }
+
+  private open(step: Step) {
+    this.before?.()
+    this.step = step
+    if (this.recording) this.steps.push(step)
+  }
+
+  private runFrames(at: number) {
+    // One callback can cancel another one of the same frame. Those that they ask for belong to the next.
+    for (const [id, f] of [...this.frames]) if (this.frames.delete(id)) this.safely(() => f(at))
+  }
+
+  private safely(f: () => void) {
+    try {
+      f()
+    } catch (e) {
+      this.browser.report(e)
+    }
+  }
+
+  /** An event is about to reach the game. Returns the time that it happened at. */
+  heard(event: Heard): number {
+    const at = tidy(this.browser.now() - this.away)
+    this.open([2, at, [], event])
+    return at
+  }
+
+  private first(): [number, Timer] | undefined {
+    let found: [number, Timer] | undefined
+    for (const t of this.timers) if (!found || t[1].at < found[1].at) found = t
+    return found
+  }
+
+  private disarm() {
+    if (this.armed !== undefined) this.browser.cancel(this.armed)
+    this.armed = undefined
+  }
+
+  private arm() {
+    if (this.held || this.given) return
+    this.disarm()
+    const next = this.first()
+    if (!next) return
+    this.armed = this.browser.after(
+      () => {
+        this.armed = undefined
+        const at = tidy(this.browser.now() - this.away)
+        // Browsers may ring a little early.
+        if (!this.held && !this.given && this.rings(at)) {
+          this.open([1, at, []])
+          this.fire(at)
+          this.after?.()
+        }
+        this.arm()
+      },
+      Math.max(0, next[1].at - tidy(this.browser.now() - this.away)),
+    )
+  }
+
+  /** Runs the timer that is due first. Each one is a task of its own, as in a browser. */
+  private fire(at: number) {
+    const next = this.first()
+    if (next && this.rings(at)) this.ring(next, at)
+  }
+
+  private ring([id, timer]: [number, Timer], at: number) {
+    if (timer.every === undefined) this.timers.delete(id)
+    // Rings that nobody had time for are left out.
+    else timer.at += timer.every * Math.max(1, Math.ceil((at - timer.at) / timer.every))
+    this.safely(timer.run)
+  }
+
+  /** One more frame of the held game. It is a frame like all others, and on the tape like them, but hardly any time has
+   *  passed for it. Not none, as some games divide by that. */
+  still() {
+    this.latest += HAIR
+    this.lastFrame += HAIR
+    this.open([0, this.lastFrame, []])
+    this.runFrames(this.lastFrame)
+    this.step = undefined
+    this.after?.()
+  }
+
+  // ---- From a tape ----
+
+  /** Whether the game waits for a frame. */
+  get waiting() {
+    return this.frames.size > 0
+  }
+
+  /** Whether a timer rings by then. */
+  rings(at = Infinity) {
+    const next = this.first()
+    return !!next && next[1].at <= at + 0.5
+  }
+
+  /** How many looks at the clock are still to come in this step of the tape. */
+  get left() {
+    return this.given ? this.given.step[2].length - this.given.next : 0
+  }
+
+  get returning() {
+    return !!this.given
+  }
+
+  /** A tape follows. This is its first step, the game's start, which comes by itself. */
+  begin(start: Step) {
+    this.disarm()
+    this.steps[0] = start
+    this.given = { step: start, next: 0 }
+  }
+
+  /** Does one step of a tape again. `hear`: how an event reaches the game. */
+  repeat(step: Step, hear: (event: Heard, at: number) => void) {
+    this.before?.()
+    this.given = { step, next: 0 }
+    if (this.recording) this.steps.push(step)
+    if (step[0] === 0) this.runFrames((this.lastFrame = step[1]))
+    else if (step[0] === 1) this.fire(step[1])
+    else if (step[3]) hear(step[3], step[1])
+    this.latest = Math.max(this.latest, step[1])
+    this.after?.()
+  }
+
+  /** The game may ask again and again whether something is ready, and this time it takes more turns than there are on the
+   *  tape. Runs a timer that is due about then. */
+  poll(by: number) {
+    const next = this.first()
+    if (!next || next[1].at > by + 50) return
+    const at = Math.max(this.latest, Math.min(by, next[1].at))
+    const { given } = this
+    this.before?.()
+    this.given = { step: [1, at, []], next: 0 }
+    this.latest = at
+    if (this.recording) this.steps.push(this.given.step)
+    this.ring(next, at)
+    this.after?.()
+    // The step before it may not be over yet.
+    this.given = given
+  }
+
+  /** The tape is over. The game is held where it ended. `at`: what its clock showed then. */
+  end(at = this.latest) {
+    this.latest = Math.max(this.latest, at)
+    this.given = undefined
+    this.step = undefined
+    this.held = true
+  }
+}
+
+/** Random numbers that come in the same order again: sfc32 by Chris Doty-Humphrey, from PractRand (public domain). */
+export function randomFrom(seed: number): () => number {
+  let a = seed | 0
+  let b = 0x9e3779b9 | 0
+  let c = 0x243f6a88 | 0
+  let d = 1
+  const next = () => {
+    const t = (((a + b) | 0) + d) | 0
+    d = (d + 1) | 0
+    a = b ^ (b >>> 9)
+    b = (c + (c << 3)) | 0
+    c = ((c << 21) | (c >>> 11)) + t
+    c |= 0
+    return t >>> 0
+  }
+  for (let i = 0; i < 12; i++) next()
+  // As many bits as Math.random gives.
+  return () => ((next() >>> 5) * 67108864 + (next() >>> 6)) / 9007199254740992
+}
+
+/** A Date that goes by the game's clock. */
+export function dateOf(Real: DateConstructor, now: () => number): DateConstructor {
+  return new Proxy(Real, {
+    construct: (_, args, target) =>
+      Reflect.construct(Real, args.length ? args : [now()], target === undefined ? Real : target),
+    apply: () => new Real(now()).toString(),
+    get: (_, key) => (key === 'now' ? () => Math.floor(now()) : Reflect.get(Real, key)),
+  })
+}

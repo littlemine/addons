@@ -1,0 +1,74 @@
+# @threert/editor
+
+Play a Three.js game, pause it, point at something and say what should be different. A coding agent changes the game's own code, and you play on from the same moment.
+
+The game needs no preparation. The editor opens the project as it is, with the project's own `npm run dev`.
+
+## Start
+
+You need Node.js 24.12 or later, Chrome or Edge, and one of the commands [`claude`](https://code.claude.com/docs) or [`codex`](https://developers.openai.com/codex/cli), signed in. Install this workspace with `npm ci`, and the game's own dependencies as its README says. Then, from the root of this workspace:
+
+```sh
+node packages/editor/src/cli.ts ../EdinburghRT
+```
+
+Give it the folder in which you would run `npm run dev`, or the page of a game that is plain files. `--help` lists the options.
+
+| | |
+| --- | --- |
+| Pause and play on | The <kbd>`</kbd> key, or the button at the top |
+| Look around while paused | Drag to turn around what is under the pointer. W A S D to fly, E and Q for up and down, Shift to fly faster. Drag with Shift or the right button to move, use the wheel to come closer. **Game view** goes back. |
+| Point | Click things, places or the texts on the screen. Each click is a numbered mark that you can talk about: "make 1 as tall as 2". |
+| Say it | Type and press Enter. You can change what is there, how it moves and sounds, particles, physics, light, rules, controls and texts, or just ask a question. Escape gives the keys back to the flying camera. |
+| Answer | The agent may ask where something should go. Fly or play there, click and send. |
+| Not right yet | **Go on with this** under the last wish. It stays one change. |
+| Take it back | **Undo** under a wish. **Bring back** does it again. |
+| Start over | **Restart** loads the game from its beginning. |
+
+When a wish is done, the files of your project are changed, and nothing else. Look at them with `git status` and `git diff`, and commit them as always.
+
+## Programs for models
+
+The agent changes code by itself. For shapes that are hard to make in code you can let it run programs that you have installed. Set them up once, for every game, in `~/.config/threert-editor.json`.
+
+```json
+{
+  "agent": "claude",
+  "programs": [
+    {
+      "run": "/Applications/Blender.app/Contents/MacOS/Blender",
+      "use": "makes and changes GLB models with a Python script, in the background",
+      "guide": "/Users/me/notes/blender-from-the-shell.md"
+    }
+  ]
+}
+```
+
+`use` tells the agent what the program is good for. `guide` is a file that says how to call it. `run` can't have spaces: make a link to such a program. When you click a thing, the agent also gets its shape as a GLB file, even if the game builds it in code, unless the game has freed the shape's memory or it is very large. `agent`, `model` and `effort` choose who does the work.
+
+## What it can and can't do
+
+- **WebGPU and WebGL.** It works with `WebGPURenderer` from r176 on, when it began to tell browser tools about itself, and with `WebGLRenderer`. The game may load Three.js from a package, a bundle or a CDN.
+- **Back to the moment.** After a change the game starts again and is played to the same moment from what was recorded: input, time, random numbers and storage. If the change makes the game go another way, you get the moment that it leads to, and the editor says so. Gamepads, workers, servers and IndexedDB are not recorded, and after 200,000 frames, timers and events, which is the better part of an hour, the recording ends.
+- **The pause** does not stop workers and servers.
+- **Games that draw only what their camera sees** get one more frame of their own while you look around, with time all but standing still. Those that load the world piece by piece show only what is there already.
+- **What the agent can't see.** It gets pictures of the game before and after its change, and it reads the code. It can't play. Whether a jump feels right is yours to say.
+- **Servers.** Vite reloads nothing while the agent works. Other dev servers may load the game again in the middle of a change. Games that need `SharedArrayBuffer` and pages over https don't work.
+
+## Trust
+
+Open only projects that you would run with `npm run dev`, because that is what happens. The project's TypeScript is run as well, if it has one.
+
+Your agent gets what you say, pictures of the game and the project's files, and sends them to its provider as it always does. Claude can read files, change those of the project except its packages, configuration and hidden files, and run the programs in your setup. Codex works in its own sandbox: it can run commands there, and write only to the project and a temporary folder. While the agent works, whatever changes in the project counts as its work.
+
+The editor remembers its wishes and copies of changed files in `~/.cache/threert-editor`, or where `XDG_CACHE_HOME` says. Delete that folder to forget them.
+
+## How it is built
+
+```
+src/page   runs in the game's page: time, input, camera, picking, the recording
+src/host   runs in Node: the game's server, the agent, checkpoints of the project, checks
+src/ui     the editor's page around the game
+```
+
+[INTENTION.md](INTENTION.md) says what has to stay true. `npm test -w @threert/editor` runs without a browser. `npm run test:browser -w @threert/editor` plays, pauses, changes and undoes a small game with both renderers in Chrome, or in the browser that `WEBGPU_BROWSER_PATH` names.

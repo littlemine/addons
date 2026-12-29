@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Crates</title>
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden;
+      }
+      #score {
+        position: fixed;
+        top: 8px;
+        left: 8px;
+        color: white;
+      }
+    </style>
+    <script type="importmap">
+      { "imports": { "three": "./three/THREE_BUILD" } }
+    </script>
+  </head>
+  <body>
+    <div id="score"></div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

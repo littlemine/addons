@@ -1,0 +1,96 @@
+// A small game of the kind that the editor is for. It knows nothing of an editor.
+import * as THREE from 'three'
+
+const PLAYER_SIZE = 1
+const scene = new THREE.Scene()
+scene.background = new THREE.Color(0x87b5d9)
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 200)
+const renderer = THREE.WebGPURenderer ? new THREE.WebGPURenderer() : new THREE.WebGLRenderer()
+renderer.setSize(innerWidth, innerHeight)
+renderer.shadowMap.enabled = true
+document.body.append(renderer.domElement)
+
+const sun = new THREE.DirectionalLight(0xffffff, 3)
+sun.position.set(5, 12, 4)
+sun.castShadow = true
+scene.add(sun, new THREE.AmbientLight(0xffffff, 0.6))
+
+const ground = new THREE.Mesh(new THREE.BoxGeometry(60, 1, 60), new THREE.MeshStandardMaterial({ color: 0x4a7a3a }))
+ground.name = 'ground'
+ground.position.y = -0.5
+ground.receiveShadow = true
+scene.add(ground)
+
+function makePlayer() {
+  const group = new THREE.Group()
+  group.name = 'player'
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(PLAYER_SIZE, PLAYER_SIZE, PLAYER_SIZE),
+    new THREE.MeshStandardMaterial({ color: 0xcc3322 }),
+  )
+  body.position.y = PLAYER_SIZE / 2
+  body.castShadow = true
+  group.add(body)
+  scene.add(group)
+  return group
+}
+const player = makePlayer()
+
+const crates = []
+const wood = new THREE.MeshStandardMaterial({ color: 0xa9743a })
+const box = new THREE.BoxGeometry(0.8, 0.8, 0.8)
+function drop() {
+  const mesh = new THREE.Mesh(box, wood)
+  mesh.position.set((Math.random() - 0.5) * 16, 9, -4 - Math.random() * 10)
+  mesh.castShadow = true
+  scene.add(mesh)
+  crates.push({ mesh, fall: 0, spin: Math.random() * 3 })
+}
+setInterval(drop, 220)
+
+const keys = {}
+addEventListener('keydown', e => (keys[e.code] = true))
+addEventListener('keyup', e => (keys[e.code] = false))
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight
+  camera.updateProjectionMatrix()
+  renderer.setSize(innerWidth, innerHeight)
+})
+
+let score = 0
+let longest = 0
+let last = performance.now()
+const began = Date.now()
+function loop(now) {
+  requestAnimationFrame(loop)
+  const dt = (now - last) / 1000
+  longest = Math.max(longest, dt)
+  last = now
+  player.position.x += ((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * 5 * dt
+  player.position.z += ((keys.KeyS ? 1 : 0) - (keys.KeyW ? 1 : 0)) * 5 * dt
+  for (const c of crates) {
+    c.fall -= 20 * dt
+    c.mesh.position.y += c.fall * dt
+    c.mesh.rotation.y += c.spin * dt
+    if (c.mesh.position.y < 0.4) {
+      c.mesh.position.y = 0.4
+      c.fall *= -0.5
+      if (c.fall > 1) score++
+    }
+  }
+  camera.position.set(player.position.x, 5, player.position.z + 8)
+  camera.lookAt(player.position.x, 0.5, player.position.z)
+  document.querySelector('#score').textContent = `${score} after ${Math.floor((Date.now() - began) / 1000)} s`
+  renderer.render(scene, camera)
+}
+if (renderer.init) await renderer.init()
+requestAnimationFrame(loop)
+
+// For the test, which asks the game itself how it is doing.
+window.game = () => ({
+  player: player.position.toArray(),
+  size: player.children[0].geometry.parameters.width,
+  crates: crates.map(c => c.mesh.position.toArray()),
+  words: document.querySelector('#score').textContent,
+  longest,
+})
