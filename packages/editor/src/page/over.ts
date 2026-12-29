@@ -4,10 +4,17 @@
 const AROUND = 3
 const PICTURES = /^(img|svg|video|canvas|input|button|select|textarea|progress|meter)$/
 
-/** The words that one can read there. */
-export const wordsOf = (el: HTMLElement | null) =>
-  // biome-ignore lint/performance/useDomNodeTextContent: the other one has what is hidden, too.
-  (el?.innerText ?? '').replace(/\s+/g, ' ').trim()
+const SEEN = { opacityProperty: true, visibilityProperty: true }
+
+/** The words that one can read there. `innerText` would have those, too, that have faded away. */
+export function wordsOf(el: Element | null): string {
+  if (!el) return ''
+  const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let out = ''
+  for (let n = texts.nextNode(); n; n = texts.nextNode())
+    if (n.parentElement?.checkVisibility(SEEN)) out += ` ${n.textContent}`
+  return out.replace(/\s+/g, ' ').trim()
+}
 const named = (el: Element) =>
   `${el.localName}${el.id ? `#${el.id}` : ''}${[...el.classList]
     .slice(0, 3)
@@ -16,7 +23,7 @@ const named = (el: Element) =>
 
 /** Whether it shows something of its own. A sheet over the whole window that only holds others does not. */
 function shows(el: Element): boolean {
-  if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+  if (!el.checkVisibility(SEEN)) return false
   if ([...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim())) return true
   const { width, height } = el.getBoundingClientRect()
   if (width * height > (innerWidth * innerHeight) / 4) return false
@@ -41,6 +48,6 @@ export function over(x: number, y: number, game: Element | undefined): string | 
   const path: string[] = []
   for (let e: Element | null = el; e && e !== document.body && path.length <= AROUND; e = e.parentElement)
     path.unshift(named(e))
-  const words = wordsOf(el as HTMLElement).slice(0, 160)
+  const words = wordsOf(el).slice(0, 160)
   return `${path.join(' > ')}${words && ` "${words}"`}`
 }

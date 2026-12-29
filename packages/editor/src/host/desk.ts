@@ -288,7 +288,7 @@ export class Desk {
       }
       const paths = e.paths.join(', ')
       return way === 'undo'
-        ? `Not possible any more: ${paths} changed after this. Undo what came later first.`
+        ? `Not possible any more: ${paths} changed after this. Undo what came later first, or ask for it to be taken out.`
         : `Not possible now: ${paths} changed meanwhile. Undo or bring back what else has changed there first.`
     }
     const left = stays(went)

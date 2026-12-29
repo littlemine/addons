@@ -199,6 +199,8 @@ async function run(browser, build, port) {
     const [first, second, third] = standIn.heard
     assert.match(first.text, /Group "player" > Mesh.*main\.js:3\d/)
     assert.match(second.text, /Mesh "ground"/)
+    // A hint of the game that has faded away is not there to read.
+    assert.match(first.text, /Words on the page: \d+ after \d+ s\n/)
     assert.ok(first.pictures.length === 2 && first.pictures.every(p => p.startsWith('/9j/')))
     assert.equal(editor.desk.state.wishes.length, 1, 'two rounds are one wish')
 
