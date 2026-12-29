@@ -16,7 +16,9 @@ export function wordsOf(el: Element | null): string {
     if (!n.textContent!.trim() || !n.parentElement?.checkVisibility(SEEN)) continue
     range.selectNodeContents(n)
     const { left, right, top, bottom } = range.getBoundingClientRect()
-    if (right > 0 && bottom > 0 && left < innerWidth && top < innerHeight) out += ` ${n.textContent}`
+    // Some are shrunk to nothing until they are needed.
+    const seen = right > Math.max(left, 0) && bottom > Math.max(top, 0)
+    if (seen && left < innerWidth && top < innerHeight) out += ` ${n.textContent}`
   }
   return out.replace(/\s+/g, ' ').trim()
 }

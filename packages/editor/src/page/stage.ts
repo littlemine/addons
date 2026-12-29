@@ -61,6 +61,8 @@ export interface View {
   target: Target | null
   /** The share of the canvas, from 0 to 1, from the top left. */
   area: { x: number; y: number; w: number; h: number }
+  /** Drawn while the same scene was being drawn, as what a mirror in it shows. */
+  mirrored: boolean
 }
 
 const CLEARS = ['clear', 'clearColor', 'clearDepth', 'clearStencil'] as const
@@ -148,12 +150,13 @@ export class Stage {
   private nextViews: View[] = []
   private readonly times = new WeakMap<Object3D, Map<Target | null, { step: number; count: number }>>()
   private step = 0
-  private deep = 0
+  /** What is being drawn, the outermost first, with its scene if that is known. */
+  private readonly open: (Object3D | undefined)[] = []
   private quiet = false
   private steady = false
 
   get drawing() {
-    return this.deep > 0
+    return this.open.length > 0
   }
 
   /** Something that three.js has made, straight from its constructor. */
@@ -188,15 +191,16 @@ export class Stage {
     if (inner)
       r._renderScene = function (scene, camera, ...rest) {
         stage.see(r, scene, camera)
-        return inner.call(this, scene, camera, ...rest)
+        return stage.within(() => inner.call(this, scene, camera, ...rest), scene)
       }
   }
 
   private call(r: Renderer, name: string, args: unknown[], run: () => unknown): unknown {
     const [scene, camera] = args as [Object3D, Camera]
-    if (this.deep || this.quiet) {
-      if (name === 'render' && !r._renderScene) this.see(r, scene, camera)
-      return this.within(run)
+    const own = name === 'render' && !r._renderScene ? scene : undefined
+    if (this.drawing || this.quiet) {
+      if (own) this.see(r, own, camera)
+      return this.within(run, own)
     }
     if (name === 'render') {
       const values = valuesOf(scene)
@@ -223,12 +227,12 @@ export class Stage {
         return
       }
       this.next.push({ renderer: r, shown: !r.getRenderTarget(), run: again, put })
-      if (!r._renderScene) this.see(r, scene, camera)
+      if (own) this.see(r, own, camera)
     } else if (!this.skip) {
       const settings = settingsOf(r)
       this.next.push({ renderer: r, shown: false, run: () => void run(), put: () => settings() as undefined })
     }
-    if (!this.still) return this.within(run)
+    if (!this.still) return this.within(run, own)
   }
 
   /** Whether this is drawn again and again. A picture that a game makes once, such as that of its sky for reflections, is
@@ -244,16 +248,17 @@ export class Stage {
   }
 
   private place({ scene, camera }: { scene: Object3D; camera: Camera }) {
-    if (scene.matrixWorldAutoUpdate) scene.updateMatrixWorld()
-    if (!camera.parent && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld()
+    // Before r144 the switch had another name, and cameras had none.
+    if (scene.matrixWorldAutoUpdate ?? (scene as Inner).autoUpdate ?? true) scene.updateMatrixWorld()
+    if (!camera.parent && camera.matrixWorldAutoUpdate !== false) camera.updateMatrixWorld()
   }
 
-  private within(run: () => unknown): unknown {
-    this.deep++
+  private within(run: () => unknown, scene?: Object3D): unknown {
+    this.open.push(scene)
     try {
       return run()
     } finally {
-      this.deep--
+      this.open.pop()
     }
   }
 
@@ -267,7 +272,7 @@ export class Stage {
       const top = renderer.isWebGPURenderer ? y : high - y - w
       if (wide && high) area = { x: x / wide, y: top / high, w: z / wide, h: w / high }
     }
-    this.nextViews.push({ renderer, scene, camera, target, area })
+    this.nextViews.push({ renderer, scene, camera, target, area, mirrored: this.open.includes(scene) })
   }
 
   /** A step of the game is over. What it has shown on a canvas is the picture there now. Drawing of other kinds, such as
@@ -313,9 +318,9 @@ export class Stage {
     }
     let best: View | undefined
     for (const v of this.views) {
-      if (lamps.has(v.camera) || v.target?.isCubeRenderTarget || v.camera.parent?.type === 'CubeCamera')
-        continue
-      // Of equals the last one: what a mirror or a portal shows is drawn before the world that it is in.
+      if (v.mirrored || lamps.has(v.camera)) continue
+      if (v.target?.isCubeRenderTarget || v.camera.parent?.type === 'CubeCamera') continue
+      // Of equals the last one: what a portal shows is drawn before.
       if (!best || score(v) >= score(best)) best = v
     }
     return best

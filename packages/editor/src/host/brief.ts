@@ -213,7 +213,10 @@ export function mark(pin: Pin, lines: (made: string[]) => string[]): string {
   const [first, ...behind] = pin.things
   const sure =
     first!.by === 'pixel' ? 'This is what the picture shows there' : 'This is the first thing there'
-  const place = `Mark ${pin.n}: the point (${numbers(pin.point)})${pin.facing ? `, on a surface that faces (${numbers(pin.facing)})` : ''}. ${sure}: ${thing(first!, lines(first!.made))}.`
+  const at = pin.point
+    ? `the point (${numbers(pin.point)})${pin.facing ? `, on a surface that faces (${numbers(pin.facing)})` : ''}`
+    : 'drawn over the world, from a scene of its own'
+  const place = `Mark ${pin.n}: ${at}. ${sure}: ${thing(first!, lines(first!.made))}.`
   const where = (t: Thing) => (t.glow ? 'A glow in front of it' : 'Behind it')
   return [place, ...behind.map(t => `  ${where(t)}: ${thing(t, lines(t.made))}.`)].join('\n')
 }

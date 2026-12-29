@@ -36,6 +36,17 @@ function makePlayer() {
 }
 const player = makePlayer()
 
+// None of the puffs is much to see alone, and they leave no depth.
+const puffs = Array.from({ length: 20 }, (_, i) => {
+  const look = { color: 0xdddddd, transparent: true, opacity: 0.15, depthWrite: false }
+  const puff = new THREE.Sprite(new THREE.SpriteMaterial(look))
+  puff.name = 'smoke'
+  puff.scale.setScalar(2)
+  puff.position.set(-1 + Math.sin(i * 7) * 0.3, 2 + Math.cos(i * 5) * 0.3, -2 + i * 0.01)
+  scene.add(puff)
+  return puff
+})
+
 let draw = () => renderer.render(scene, camera)
 // Larger games draw into textures first, for their effects. There is another ground under this one that looks the same,
 // and the shapes of both are only on the graphics card.
@@ -124,6 +135,10 @@ requestAnimationFrame(loop)
 
 // For the test, which asks the game itself how it is doing.
 window.lost = () => new Promise(done => (rounds('readonly').count().onsuccess = e => done(e.target.result)))
+window.smoke = () => {
+  const { x, y } = puffs[0].position.clone().project(camera)
+  return [((x + 1) / 2) * innerWidth, ((1 - y) / 2) * innerHeight]
+}
 window.game = () => ({
   player: player.position.toArray(),
   size: player.children[0].geometry.parameters.width,

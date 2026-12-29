@@ -66,6 +66,8 @@ const isSky = (m: Material | undefined) =>
 /** A beam or a halo only adds light. What one means to click is behind it. */
 const isGlow = (m: Material | undefined) => !!m && m.blending === ADDITIVE && !m.depthWrite
 const isAway = (m: Material | undefined) => !m || m.visible === false || (m.transparent && m.opacity < 0.05)
+/** Glass, smoke, fire and some signs leave no depth. */
+const isThin = (o: Object3D) => materialsOf(o).some(m => m && !m.depthWrite && !isAway(m))
 
 export class Picker {
   private readonly stage: Stage
@@ -100,10 +102,16 @@ export class Picker {
   }
 
   private ask(o: Object3D, caster: Raycaster, hits: Intersection[]) {
+    // Many copies keep a sphere around where they were when it was first asked for.
+    const many = o as InstancedMesh
+    const { boundingSphere } = many
+    if (many.isInstancedMesh && boundingSphere) many.boundingSphere = null
     try {
       o.raycast(caster as never, hits)
     } catch {
       // Some objects can't be asked this way. The picture finds them.
+    } finally {
+      if (many.isInstancedMesh && boundingSphere) many.boundingSphere = boundingSphere
     }
   }
 
@@ -174,6 +182,12 @@ export class Picker {
       if (Math.max(...noise) < 0.05) break
     }
     return { look, noise: noise.map(n => Math.max(1.5, n * 3)) }
+  }
+
+  /** How much the picture at a place changes without some things, and how much is no change yet. */
+  private judge(place: Place): [without: (objects: Object3D[]) => number, least: number] {
+    const { look, noise } = this.base([place])
+    return [o => this.without(o, () => unlike(look[0]!, this.look([place])[0]!)), noise[0]!]
   }
 
   /** Where a thing's surface is at the first of some places. The others are pairs, one to each side. Of those, the one
@@ -261,20 +275,26 @@ export class Picker {
     return depths && shares.map(([x, y], i) => camera.behind(x, y, depths[i]!))
   }
 
+  /** How far away the surface at a place is, if the graphics card can tell. The sky is nowhere. */
+  private far(camera: FreeCamera, place: Place): number | undefined {
+    const points = this.points(camera, [place])
+    return points && (points[0] ? camera.depth(points[0]) : Infinity)
+  }
+
   /** What the shapes say, if the picture agrees: something is there, so far away, and it is gone without this thing. */
   private agrees(camera: FreeCamera, place: Place, { object, point }: Hit): boolean {
     const d = camera.depth(point)
-    const far = (p?: Vector3) => (p ? camera.depth(p) : Infinity)
-    const known = this.points(camera, [place])
     // Without perspective, a thing may stand behind the camera and be seen.
     const some = Math.max(Math.abs(d), 0.01) * 0.02
-    if (known) {
-      const there = far(known[0])
+    const far = () => this.far(camera, place)
+    const there = isThin(object) ? undefined : far()
+    if (there !== undefined) {
       if (!(Math.abs(there - d) < some)) return false
-      return (
-        Math.abs(far(this.without([object], () => this.points(camera, [place])!)[0]) - there) >
-        Math.abs(there) * 1e-5
-      )
+      if (Math.abs(this.without([object], far)! - there) <= Math.abs(there) * 1e-5) return false
+      const thin = this.met(camera, place, this.stage.things(camera.view.scene)).filter(isThin)
+      if (!thin.length) return true
+      const [change, least] = this.judge(place)
+      return change(thin) <= Math.max(least, change([object]))
     }
     const { look, noise } = this.base([place])
     const change = (now: Look) => unlike(look[0]!, now[0]!) > noise[0]!
@@ -335,30 +355,36 @@ export class Picker {
     )
   }
 
-  private search(camera: FreeCamera, place: Place, all: Object3D[]): Object3D | undefined {
-    /** Halves, always on with the one that matters more. */
-    const halve = (left: Object3D[], change: (objects: Object3D[]) => number, least: number) => {
-      if (!left.length || change(left) <= least) return
-      while (left.length > 1) {
-        const half = left.slice(0, left.length >> 1)
-        const rest = left.slice(left.length >> 1)
-        const [a, b] = [change(half), change(rest)]
-        if (Math.max(a, b) <= least) return
-        left = a >= b ? half : rest
-      }
-      return left[0]
-    }
+  /** Those that the line to a place may meet. */
+  private met(camera: FreeCamera, place: Place, all: Object3D[]): Object3D[] {
     const { from, way } = camera.ray(...this.share(camera, place))
     const sphere = new Sphere()
-    const met = all.filter(o => !sphereOf(o, sphere) || meets(sphere, from, way))
+    return all.filter(o => !sphereOf(o, sphere) || meets(sphere, from, way))
+  }
+
+  /** What is drawn over the world from a scene of its own, such as a weapon in the hand. A scene that shows the world's
+   *  picture through a shader goes somewhere else than the world. */
+  private above(camera: FreeCamera, place: Place): Object3D | undefined {
+    const { views } = this.stage
+    const { scene, target, renderer, camera: own } = camera.view
+    const over = views
+      .slice(views.findLastIndex(v => v.scene === scene && v.camera === own) + 1)
+      .filter(
+        v => v.scene !== scene && (v.target === target || (renderer._renderScene && v.target && target)),
+      )
+    const things = [...new Set(over.map(v => v.scene))].flatMap(s => this.stage.things(s))
+    if (!things.length) return
+    const [change, least] = this.judge(place)
+    return halve(things, change, Math.max(least, change(this.stage.things(scene))))
+  }
+
+  private search(camera: FreeCamera, place: Place, all: Object3D[]): Object3D | undefined {
+    const met = this.met(camera, place, all)
     const find = (change: (objects: Object3D[]) => number, least: number) =>
       halve(met, change, least) ?? (met.length < all.length ? halve(all, change, least) : undefined)
 
     // How far away it is there changes only without the thing itself, and not without a lamp or what it mirrors.
-    const far = () => {
-      const [p] = this.points(camera, [place]) ?? []
-      return p ? camera.depth(p) : Infinity
-    }
+    const far = () => this.far(camera, place) ?? Infinity
     const there = far()
     const solid = Number.isFinite(there)
       ? find(
@@ -366,18 +392,19 @@ export class Picker {
           Math.max(Math.abs(there) * 1e-5, Math.abs(far() - there) * 3),
         )
       : undefined
-    // Glass, smoke, fire and some signs leave no depth. They count where they matter more than what is behind them.
-    const thin = met.filter(o => materialsOf(o).some(m => m && !m.depthWrite))
+    // What is thin counts where it matters more than what is behind it.
+    const thin = met.filter(isThin)
     if (solid && !thin.length) return solid
-    const { look, noise } = this.base([place])
-    const change = (objects: Object3D[]) =>
-      this.without(objects, () => unlike(look[0]!, this.look([place])[0]!))
-    if (!solid) return find(change, noise[0]!)
-    return halve(thin, change, Math.max(noise[0]!, change([solid]))) ?? solid
+    const [change, least] = this.judge(place)
+    return solid ? (halve(thin, change, Math.max(least, change([solid]))) ?? solid) : find(change, least)
   }
 
   /** Everything that a click on the picture can tell. */
   pin(camera: FreeCamera, x: number, y: number, n: number): { pin: Pin; hits: Hit[] } {
+    const pixel = this.share(camera, [x, y]).map(round) as Place
+    const own = this.above(camera, [x, y])
+    // It has no place in the world.
+    if (own) return { pin: { n, pixel, things: [this.describe({ object: own, by: 'pixel' })] }, hits: [] }
     const { object, point, facing, hits: all } = this.spot(camera, x, y)
     const sky = object && materialsOf(object).every(isSky)
     const hits = sky ? [] : all.filter(h => !h.glow)
@@ -407,7 +434,7 @@ export class Picker {
     const glows = all.filter(h => h.glow && h.object !== first?.object).slice(0, 2)
     const pin: Pin = {
       n,
-      pixel: this.share(camera, [x, y]).map(round) as Place,
+      pixel,
       point: first && triple(first.point),
       facing: first?.facing && triple(first.facing),
       things: [...hits.slice(0, 4), ...glows].map(h => this.describe(h)),
@@ -424,7 +451,7 @@ export class Picker {
     return this.sorted(hits, caster.ray.direction)
   }
 
-  private describe({ object, instance, of, glow, by }: Hit): Thing {
+  private describe({ object, instance, of, glow, by }: Omit<Hit, 'point'>): Thing {
     const path: string[] = []
     for (let o: Object3D | null = object; o; o = o.parent)
       path.unshift(o.name ? `${o.type} "${o.name.slice(0, 60)}"` : o.type)
@@ -483,6 +510,17 @@ function sphereOf(o: Object3D, into: Sphere): Sphere | undefined {
 
 const meets = ({ center, radius }: Sphere, from: Vector3, way: Vector3) =>
   center.clone().sub(from).cross(way).length() <= radius * 1.05
+
+/** The one of some things that matters most, if they matter together: no single puff of smoke may. */
+function halve(left: Object3D[], change: (objects: Object3D[]) => number, least: number) {
+  if (!left.length || change(left) <= least) return
+  while (left.length > 1) {
+    const half = left.slice(0, left.length >> 1)
+    const rest = left.slice(left.length >> 1)
+    left = change(half) >= change(rest) ? half : rest
+  }
+  return left[0]
+}
 
 function unlike(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
   let sum = 0
@@ -552,8 +590,14 @@ export function boxOf(object: Object3D, instance?: number): Box3 {
   // Its corners are where the bones have them.
   if ((object as Mesh & { isSkinnedMesh?: boolean }).isSkinnedMesh && !isBare(object)) {
     const v = new Vector3()
-    for (let i = 0; i < last; i += Math.ceil(last / SAMPLES))
-      box.expandByPoint((object as Mesh).getVertexPosition(i, v as never) as never)
+    const mesh = object as Inner
+    for (let i = 0; i < last; i += Math.ceil(last / SAMPLES)) {
+      v.fromBufferAttribute(position as never, i)
+      // Older releases have other names for it.
+      if (mesh.getVertexPosition) mesh.getVertexPosition(i, v)
+      else (mesh.applyBoneTransform ?? mesh.boneTransform)?.call(mesh, i, v)
+      box.expandByPoint(v)
+    }
     return box.applyMatrix4(matrix)
   }
   if (!geometry.boundingBox) {
