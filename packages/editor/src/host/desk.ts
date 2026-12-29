@@ -513,7 +513,11 @@ export class Desk {
       const late = this.late.splice(0)
       // Without a change it may want to see how the game is now, or try the same with better keys.
       const load = this.untried || !!play
-      if (!load && !late.length) break
+      if (!load && !(late.length && wish.changes.length)) {
+        // They only asked something. What goes wrong meanwhile is news for the next time.
+        this.hear(late)
+        break
+      }
       const { wrong, picture, tried, ...way } = load
         ? await this.attempt(wish, play)
         : { wrong: [...(wish.open ?? []), ...late] }

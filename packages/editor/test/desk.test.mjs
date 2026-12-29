@@ -918,6 +918,25 @@ test('what the game says while the agent looks is not lost when it goes on', asy
   assert.match(heard[2], /as the creator played on: jump is not defined/)
 })
 
+test('what goes wrong while the agent answers a question is nothing for it to mend', async t => {
+  const { desk, heard, say, until, turned } = setup(t, [
+    change('let size = 2\n', done('Bigger.')),
+    () => undefined,
+    () => done('Smaller it stays.'),
+  ])
+  await say('Bigger.')
+  await until('done')
+  await say('Which key opens the door?')
+  await turned(2)
+  await desk.act({ do: 'loaded', load: desk.state.load, errors: ['jump is not defined'] })
+  desk.answer(done('The E key.'))
+  const { said, open } = await until('done')
+  assert.deepEqual([said.at(-1).text, open, heard.length], ['The E key.', undefined, 2])
+  await say('Go on.')
+  await until('done')
+  assert.match(heard[2], /as the creator played on: jump is not defined/)
+})
+
 test('an error that was mended and comes again is the new wish’s', async t => {
   const wrong = [1, 2, 3, 4, 5, 6, 8]
   const { heard, say, until } = setup(
