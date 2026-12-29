@@ -95,36 +95,40 @@ const change =
     return answer
   }
 
-test('the agent sees what the creator has pointed at from close by, before and after its change', async t => {
+test('the agent sees from close by what the creator has pointed at, and what it wants to look at', async t => {
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  let given
   const pin = (n, more) => ({ n, point: [n, 2, 3], things: [], ...more })
   const { desk, heard, seen, say, until } = setup(
     t,
     [
       change('let size = 2\n', { outcome: 'ask', say: 'Where to?', wants: 'place' }),
-      change('let size = 2, x = 7\n', done('There.')),
+      change('let size = 2, x = 7\n', { ...done('There.'), views }),
       () => done('It is there.'),
       change('let size = 3\n', done('Bigger.')),
       () => done('Bigger.'),
     ],
-    () => ({
-      errors: [],
-      off: 0,
-      picture: picture('now'),
-      near: [1, 2, 9].map(n => ({ n, picture: picture(`near ${n}`) })),
-    }),
+    () => {
+      given ??= desk.forPage().spots
+      return {
+        errors: [],
+        off: 0,
+        picture: picture('now'),
+        near: [1, 2, 9, 0].map(n => ({ n, picture: picture(`near ${n}`) })),
+      }
+    },
   )
   const pack = { picture: picture('before'), models: {} }
   await say('Move it.', { pins: [pin(1), pin(3, { element: 'a button' })], pack })
   await until('asking')
   await say('Here.', { pins: [pin(2)], pack })
   await until('done')
-  const { spots } = desk.forPage()
-  assert.deepEqual(
-    spots.map(s => s.n),
-    [1, 2],
+  assert.deepEqual(given, [{ n: 1, point: [1, 2, 3] }, { n: 2, point: [2, 2, 3] }, ...views])
+  assert.match(
+    heard[2],
+    /The next 2 show from close by what is around mark 1 and mark 2 now\. The one after that shows what you wanted to look at\./,
   )
-  assert.match(heard[2], /The next 2 show from close by what is around mark 1 and mark 2 now\./)
-  assert.deepEqual(seen[2], ['before', 'now', 'near 1', 'near 2'])
+  assert.deepEqual(seen[2], ['before', 'now', 'near 1', 'near 2', 'near 0'])
   // Another wish has nothing to do with these places.
   await say('Bigger.', { pack })
   await until('done')
@@ -801,7 +805,7 @@ test('the agent sees its change in play, may mend it and tries again', async t =
   await say('It is stuck.', { pack })
   const wish = await until('done')
   assert.match(heard[1], /KeyS down for 2 s, picture 3\. The camera is at \(0, 1, 0\).*Speed 3/)
-  assert.match(heard[1], /give "play" again/)
+  assert.match(heard[1], /give "play" or "views" again/)
   assert.match(heard[2], /That is 1 from where it was/)
   assert.match(heard[6], /There are no more trials/)
   assert.deepEqual(seen[1], ['before', 'after 1', 'with KeyS'])

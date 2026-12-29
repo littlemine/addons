@@ -111,10 +111,12 @@ export interface Tried extends Part {
   words?: string
 }
 
-/** A place in the world that the creator has pointed at, and what is around it, from close by. */
+/** A place in the world that the creator has pointed at. The agent sees from close by what is around it. */
 export interface Spot {
   n: number
   point: Triple
+  /** The agent wants to look at it from here. Then it has no number. */
+  from?: Triple
 }
 export interface Near {
   n: number

@@ -13,6 +13,7 @@ import type {
   Tape,
   ToGame,
   Tried,
+  Triple,
 } from '../messages.ts'
 import { Input, reaches } from './input.ts'
 import { FreeCamera } from './camera.ts'
@@ -29,6 +30,7 @@ import { MEANT, playBack } from './tape.ts'
 import { type Browser, Time, dateOf, randomFrom } from './time.ts'
 import { tryOut } from './trial.ts'
 import { Vector3 } from 'three/src/math/Vector3.js'
+import { Matrix4 } from 'three/src/math/Matrix4.js'
 import { Quaternion } from 'three/src/math/Quaternion.js'
 
 declare global {
@@ -327,9 +329,29 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     }
   }
 
-  /** What the creator had pointed at, as far as it is in sight now. */
+  /** The picture from somewhere else. The creator's own view is there again after that. */
+  function from(at: Triple, to: Triple): string | undefined {
+    const view = stage.main()
+    if (!view) return
+    const { free } = stage
+    const camera = new FreeCamera(view)
+    camera.at.fromArray(at)
+    camera.turned.setFromRotationMatrix(new Matrix4().lookAt(camera.at, new Vector3(...to), camera.up))
+    stage.free = camera
+    sight.choose(camera)
+    const seen = picture([])
+    stage.free = free
+    sight.choose(free)
+    stage.repeat()
+    stale = SHARP
+    return seen
+  }
+
+  /** What the creator had pointed at, as far as it is in sight now, and what the agent wants to look at. */
   const near = (): Near[] =>
-    spots.flatMap(({ n, point }) => {
+    spots.flatMap(({ n, point, from: at }) => {
+      const other = at && from(at, point)
+      if (at) return other ? [{ n, picture: other }] : []
       const camera = look.camera()
       const box = camera?.view.renderer.domElement.getBoundingClientRect()
       const [x = -1, y = -1] = camera?.project(new Vector3(...point)) ?? []

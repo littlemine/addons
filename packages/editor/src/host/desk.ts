@@ -79,6 +79,7 @@ export class Desk {
   private pages = 0
   /** What the agent wants to see after that. */
   private play?: Part[]
+  private views: Spot[] = []
   /** What the creator has pointed at for this wish last. */
   private spots: Spot[] = []
   /** Files have changed that the running game does not have yet. */
@@ -165,10 +166,11 @@ export class Desk {
   }
 
   /** The game has to be loaded again, as its files are others now. */
-  private reload(play?: Part[]) {
+  private reload(play?: Part[], views: Spot[] = []) {
     this.untried = false
     this.late.length = 0
     this.play = play
+    this.views = views
     this.errors = [this.errors[1], new Set()]
     this.state.load++
   }
@@ -177,7 +179,8 @@ export class Desk {
    *  more than one. A game that loads itself again on every tape would do so forever. */
   forPage(): Omit<Start, 'editor'> {
     if (current(this.state)) this.tried = true
-    const { tape, play, spots } = this
+    const { tape, play } = this
+    const spots = [...this.spots, ...this.views]
     return this.pages++ < PAGES ? { tape, play, spots } : { store: tape?.store }
   }
 
@@ -194,6 +197,7 @@ export class Desk {
     if (action.do === 'loaded') {
       if (action.load !== this.state.load) return
       this.tape = this.play = undefined
+      this.views = []
       const [before, now] = this.errors
       for (const e of action.errors) now.add(plain(e))
       // The same minutes without it: it is mended. If it comes again, that is something new.
@@ -525,10 +529,10 @@ export class Desk {
       const own = this.untried
       const first = own && !looked
       const left = first || mend < MENDS
-      const play = left ? answer.play : undefined
+      const { play, views } = left ? answer : {}
       const late = this.late.splice(0)
       // Without a change it may want to see how the game is now, or try the same with better keys.
-      const load = this.untried || !!play
+      const load = this.untried || !!play || !!views
       if (!load && !(late.length && history.since(wish.id))) {
         // They only asked something. What goes wrong meanwhile is news for the next time.
         this.hear(late)
@@ -541,7 +545,7 @@ export class Desk {
         near = [],
         tried,
         ...way
-      } = load ? await this.attempt(wish, play) : { wrong: [...(wish.open ?? []), ...late] }
+      } = load ? await this.attempt(wish, play, views) : { wrong: [...(wish.open ?? []), ...late] }
       if (this.stopping) throw new Stopped()
       this.others()
       // If it still goes wrong with a newer change, the game has said so again.
@@ -551,7 +555,7 @@ export class Desk {
       const bad = wrong.some(e => !old.includes(plain(e)))
       const both = picture && this.before ? [this.before, picture] : []
       // An error may go back to it once more than a look, so that its last change is none that nobody has tried.
-      if (bad ? mend > MENDS : !(left && (play || way.lost || (first && both.length)))) break
+      if (bad ? mend > MENDS : !(left && (play || views || way.lost || (first && both.length)))) break
       if (first && !bad) looked = true
       else mend++
       wish.doing = bad ? 'Mending what did not work' : 'Looking at the result'
@@ -565,7 +569,7 @@ export class Desk {
           ? look({
               ...way,
               ...{ tried, asked: play, changed: wish.changes.length > 0, moved: this.moved },
-              ...{ pictures: both.length, close: near.map(s => s.n), last: mend >= MENDS },
+              ...{ pictures: both.length, near: near.map(s => s.n), last: mend >= MENDS },
             })
           : AGAIN,
       ]
@@ -589,10 +593,11 @@ export class Desk {
   }
 
   /** Loads the changed game. Returns whatever is wrong now and was not before, `still` what it goes on saying, and what it
-   *  looks like. `play`: what is to be tried in it. */
+   *  looks like. `play`: what is to be tried in it. `views`: what the agent wants to look at. */
   private async attempt(
     wish: Wish,
     play?: Part[],
+    views?: Spot[],
   ): Promise<
     { wrong: string[]; still?: string[]; lost?: boolean } & Partial<Omit<Loaded, 'do' | 'load' | 'errors'>>
   > {
@@ -600,11 +605,11 @@ export class Desk {
     const broken = await unreadable(root, wish.changes)
     if (broken.length || this.stopping) return { wrong: broken }
     wish.stage = 'trying'
-    this.reload(play)
-    const seen = new Promise<Loaded | undefined>(done => (this.loaded = done))
+    this.reload(play, views)
+    const up = new Promise<Loaded | undefined>(done => (this.loaded = done))
     this.show()
     // However long that takes. The creator may be somewhere else, and the game waits for them.
-    const [loaded, before, types] = await Promise.all([seen, this.typesBefore, this.types()])
+    const [loaded, before, types] = await Promise.all([up, this.typesBefore, this.types()])
     const now = types ?? []
     this.fresh = false
     const { errors = [], picture, near, off, missed, words } = loaded ?? {}
@@ -615,7 +620,9 @@ export class Desk {
     ]
     // The game's page has written this.
     const shown = (p?: string) => (isPicture(p) ? p : undefined)
-    const close = near?.filter(s => this.spots.some(p => p.n === s.n) && isPicture(s.picture))
+    const close = near?.filter(
+      s => [...this.spots, ...(views ?? [])].some(p => p.n === s.n) && isPicture(s.picture),
+    )
     const tried = loaded?.tried
       ?.slice(0, play?.length)
       .map((t): Tried => ({ ...t, picture: shown(t.picture) }))
@@ -629,9 +636,9 @@ export class Desk {
           const still = w.open.filter(e => unknown(e) || [...errors, ...now].some(n => plain(n) === plain(e)))
           w.open = still.length ? still : undefined
         }
-    const views = { picture: shown(picture), near: close, words }
+    const seen = { picture: shown(picture), near: close, words }
     const still = errors.map(e => String(e).slice(0, 600)).filter(e => !wrong.includes(e))
-    return { wrong, still: still.slice(0, 6), ...views, off, missed, lost, tried: play && (tried ?? []) }
+    return { wrong, still: still.slice(0, 6), ...seen, off, missed, lost, tried: play && (tried ?? []) }
   }
 
   /** What is not finished is taken back, as if the creator had stopped it. A question can wait. */

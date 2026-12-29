@@ -3,7 +3,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import type { Part } from '../messages.ts'
+import type { Part, Spot, Triple } from '../messages.ts'
 import { ANSWER, type Answer, PARTS, SECONDS } from './brief.ts'
 import type { Setup } from './setup.ts'
 
@@ -85,6 +85,16 @@ function partsOf(play: unknown): Part[] {
   })
 }
 
+/** The places that it wants to look from. */
+function viewsOf(views: unknown): Spot[] {
+  const place = (v: unknown) =>
+    Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) ? (v as Triple) : undefined
+  return (Array.isArray(views) ? views : []).slice(0, PARTS).flatMap(v => {
+    const [from, point] = [place(v?.from), place(v?.to)]
+    return from && point && from.join() !== point.join() ? [{ n: 0, from, point }] : []
+  })
+}
+
 /** The answer in the agreed form, however the agent has wrapped it. */
 export function answerOf(value: unknown): Answer {
   const a = (typeof value === 'string' ? JSON.parse(value) : value) as Partial<Answer>
@@ -92,8 +102,8 @@ export function answerOf(value: unknown): Answer {
     throw Error('The agent gave no usable answer.')
   const { outcome, say, wants, choices } = a as Answer
   if (outcome === 'ask') return { outcome, say, wants, choices }
-  const play = partsOf(a.play)
-  return play.length ? { outcome, say, play } : { outcome, say }
+  const [play, views] = [partsOf(a.play), viewsOf(a.views)]
+  return { outcome, say, ...(play.length && { play }), ...(views.length && { views }) }
 }
 
 /** Claude Code, `claude`. It stays between turns, so that what it has read is still there. */

@@ -677,6 +677,14 @@ test('an answer has a form, or it is none', () => {
     say: 'Bigger.',
   })
   assert.throws(() => answerOf({ outcome: 'perhaps', say: 'x' }))
+  const views = [
+    { from: [0, 1, 2], to: [0, 1, 2] },
+    { from: [0, 1], to: [0, 0, 0] },
+    { from: [5, 2, 0], to: [0, 1, 0] },
+  ]
+  assert.deepEqual(answerOf({ outcome: 'done', say: 'Built.', views }).views, [
+    { n: 0, from: [5, 2, 0], point: [0, 1, 0] },
+  ])
   const play = [
     { keys: ['KeyS'], seconds: 3 },
     { keys: [], seconds: -1 },

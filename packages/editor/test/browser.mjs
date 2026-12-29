@@ -74,7 +74,11 @@ function agent(root) {
         size === 3 ? { keys: ['KeyR'], seconds: 3 } : { keys: ['KeyA', 'Mouse'], seconds: 0.5 },
       ]
       say = `It is ${size === 3 ? 'three times' : 'twice'} as big.`
-      return { outcome: 'done', say, play }
+      // It looks at it from behind and above.
+      const [, middle] = /Mesh.*?; middle at \(([^)]*)\)/.exec(heard[0].text)
+      const point = middle.split(', ').map(Number)
+      const from = point.map((v, i) => v + [1, 3, -6][i])
+      return { outcome: 'done', say, play, views: [{ n: 0, from, point }] }
     },
     stop: async () => end?.(new Stopped()),
   }
@@ -233,16 +237,20 @@ async function run(browser, build, port, dense) {
     assert.equal(editor.desk.state.wishes.length, 1, 'two rounds are one wish')
 
     // The agent has seen it run to the right and half the way back.
-    assert.equal(third.pictures.length, 6)
+    assert.equal(third.pictures.length, 7)
     const ways = third.text.matchAll(/That is ([\d.]+) from.* on the way is ([\d.]+)\./g)
     const [[, net, far], [, less]] = [...ways].map(w => w.map(Number))
     assert.ok(net > 4 && net < 6 && far >= net && less > 1.5 && less < 3.5, `it ran ${net}, ${less}`)
-    assert.match(third.text, /KeyA and Mouse down for 0\.\d+ s, picture 6\./)
+    assert.match(third.text, /KeyA and Mouse down for 0\.\d+ s, picture 7\./)
     // What they had pointed at is shown again from close by. It is as large there, however coarse the screen is.
     assert.match(third.text, /The next 2 show from close by what is around mark \d and mark \d now\./)
-    const [whole, piece, now] = await Promise.all([...first.pictures, third.pictures[2]].map(redIn))
+    const [whole, piece, now, behind] = await Promise.all(
+      [...first.pictures, third.pictures[2], third.pictures[4]].map(redIn),
+    )
     assert.ok(Math.abs(piece / whole - 4) < 0.4, `${piece / whole} times as much of it in the piece`)
     assert.ok(now / piece > 2.5 && now / piece < 5, `${now / piece} times as much of it after the change`)
+    // From behind and nearer by, where it wanted to look.
+    assert.ok(behind / whole > 6, `${behind / whole} times as much of it from there`)
 
     // The changed game is where the creator was. Nothing that the agent has played is in it, or kept.
     await page.waitForFunction(() => !document.body.classList.contains('returning'))
