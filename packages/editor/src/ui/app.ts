@@ -163,8 +163,11 @@ const count = (anew = false) => {
 }
 
 addEventListener('message', e => {
-  if (e.origin !== origin || e.source !== game.contentWindow) return
+  if (e.origin !== origin) return
   const m = e.data as FromGame
+  // The last word of a page that the agent's keys have ended may come when that page is gone, and then from nobody.
+  const last = !e.source && trying && m.is === 'back'
+  if (e.source !== game.contentWindow && !last) return
   // It is about to go. All that is still wanted of it is the tape.
   if (leaving && m.is !== 'pack') return
   if (m.is === 'marks') return draw(m)
