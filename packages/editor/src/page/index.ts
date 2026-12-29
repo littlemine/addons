@@ -1,7 +1,19 @@
 // Runs before the first script of the game, in the game's own page, and only when the editor has opened that page.
 // It takes the clock, the input and three.js in hand. The game's files know nothing of it.
 import type { Camera } from 'three/webgpu'
-import type { FromGame, Moment, Pack, Signs, Stand, Start, Tape, ToGame, Tried } from '../messages.ts'
+import type {
+  FromGame,
+  Moment,
+  Near,
+  Pack,
+  Shown,
+  Signs,
+  Stand,
+  Start,
+  Tape,
+  ToGame,
+  Tried,
+} from '../messages.ts'
 import { Input, reaches } from './input.ts'
 import { FreeCamera } from './camera.ts'
 import { Look } from './look.ts'
@@ -32,8 +44,10 @@ const MOST_STEPS = 500_000
 const CLOSELY = 1000
 const LOADING = 30_000
 /** The wide side of a picture for the agent, and the side of a piece around a click. */
-const WIDE = 1024
+const WIDE = 1536
 const PIECE = 480
+/** So many pixels of a piece are one of the page. */
+const LARGER = 2
 /** Many a game makes its picture out of the last ones. After so many it is as sharp as it gets. On a slow computer, so
  *  many milliseconds have to do. */
 const SHARP = 32
@@ -46,7 +60,7 @@ delete window.__threertEditor
 // A page within the game's page is the game's own affair.
 if (start && window.parent !== window && window.parent === window.top) take(start)
 
-function take({ editor, tape, play, store: given }: Start) {
+function take({ editor, tape, play, spots = [], store: given }: Start) {
   const real = {
     now: performance.now.bind(performance),
     frame: requestAnimationFrame.bind(window),
@@ -269,7 +283,7 @@ function take({ editor, tape, play, store: given }: Start) {
     tell({
       is: 'pin',
       pin: { ...(found?.pin ?? { n, pixel: [x / innerWidth, y / innerHeight], things: [] }), element },
-      picture: picture([{ n, x, y }], { x, y }),
+      picture: piece(n, x, y),
     })
     marks()
     stale = SHARP
@@ -289,13 +303,41 @@ function take({ editor, tape, play, store: given }: Start) {
 
   const marks = () => tell({ is: 'marks', pins: places() })
 
+  /** What is around a place. If the screen shows less than the agent can see, the game is drawn larger there. */
+  function piece(n: number, x: number, y: number): string | undefined {
+    const camera = look.camera()
+    const by = LARGER / Math.min(devicePixelRatio, LARGER)
+    if (!camera || by === 1) return picture([{ n, x, y }], { x, y })
+    const box = camera.view.renderer.domElement.getBoundingClientRect()
+    camera.glass = { x: (x - box.left) / box.width, y: (y - box.top) / box.height, by }
+    try {
+      return picture([{ n, x, y }], { x, y })
+    } finally {
+      camera.glass = undefined
+      // The creator has nothing of it.
+      stage.repeat()
+      stale = SHARP
+    }
+  }
+
+  /** What the creator had pointed at, as far as it is in sight now. */
+  const near = (): Near[] =>
+    spots.flatMap(({ n, point }) => {
+      const camera = look.camera()
+      const box = camera?.view.renderer.domElement.getBoundingClientRect()
+      const [x = -1, y = -1] = camera?.project(new Vector3(...point)) ?? []
+      if (!box || Math.min(x, y, 1 - x, 1 - y) < 0) return []
+      const picture = piece(n, box.left + x * box.width, box.top + y * box.height)
+      return picture ? [{ n, picture }] : []
+    })
+
   /** The game's picture for the agent, with the clicked places on it. `around`: only a piece of it. */
   function picture(
     marked: { n: number; x: number; y: number }[],
     around?: { x: number; y: number },
   ): string | undefined {
     if (stage.main()) sharpen(around ? SHARP / 2 : SHARP)
-    const by = around ? Math.min(devicePixelRatio, 2) : Math.min(1, WIDE / innerWidth)
+    const by = around ? Math.min(devicePixelRatio, LARGER) : Math.min(1, WIDE / innerWidth)
     const from = (at: number, whole: number) => Math.max(0, Math.min(at - PIECE / by / 2, whole - PIECE / by))
     const [left, top] = around ? [from(around.x, innerWidth), from(around.y, innerHeight)] : [0, 0]
     const sheet = document.createElement('canvas')
@@ -372,6 +414,7 @@ function take({ editor, tape, play, store: given }: Start) {
         angle: Math.round((view.camera as { fov?: number }).fov ?? 0) || undefined,
       },
       roamed,
+      own: roamed && view ? standOf(view.camera) : undefined,
       scene: `${[...kinds].map(([k, n]) => `${n} ${k}`).join(', ')}. At the top: ${top.join(', ')}`,
       words: shown(),
     }
@@ -410,13 +453,13 @@ function take({ editor, tape, play, store: given }: Start) {
     return out
   }
 
-  async function pack(shapes: boolean, whole: boolean): Promise<Pack> {
+  async function pack(shapes: boolean, whole: boolean, close: boolean): Promise<Pack> {
     // On the way to that moment, and when the agent plays on from there, the way is still the one that was given.
     if (whole && (time.returning || trying)) return { moment: moment(), tape, models: {} }
     // The tape ends here. The game that is there now is about to go.
     if (whole) hold()
     const out = { moment: moment(), tape: whole ? record() : undefined, picture: picture(places()) }
-    return { ...out, models: shapes ? await models() : {} }
+    return { ...out, near: close ? near() : undefined, models: shapes ? await models() : {} }
   }
 
   // ---- The editor's page ----
@@ -430,7 +473,7 @@ function take({ editor, tape, play, store: given }: Start) {
       else if (m.do === 'go') void go()
       else if (m.do === 'home') home()
       else if (m.do === 'pack')
-        void pack(!!m.models, !!m.tape).then(p => tell({ is: 'pack', pack: p, whole: !!m.tape }))
+        void pack(!!m.models, !!m.tape, !!m.near).then(p => tell({ is: 'pack', pack: p, whole: !!m.tape }))
       else if (m.do === 'unpin') {
         if (m.n === undefined) pins.clear()
         else pins.delete(m.n)
@@ -502,7 +545,7 @@ function take({ editor, tape, play, store: given }: Start) {
         channel.port2.postMessage(0)
       })
     const frame = () => new Promise<void>(done => real.frame(() => done()))
-    const show = () => ({ picture: picture([]), words: shown() })
+    const show = (): Shown => ({ picture: picture([]), words: shown() })
     /** What fades and slides by a style sheet has its own clock, and on a tape it would lag behind the game's. */
     const began = new WeakMap<Animation, number>()
     let overtaken = 0
@@ -579,13 +622,13 @@ function take({ editor, tape, play, store: given }: Start) {
     }
     if (whole && play) {
       const tried: Tried[] = []
-      let first: ReturnType<typeof show> = { picture: undefined, words: '' }
+      let first: Shown = {}
       const finish = () => tell({ is: 'back', off, missed, trial: { ...first, tried } })
       // Some games load themselves again when the player dies.
       listen.call(window, 'pagehide', finish)
       tell({ is: 'trying' })
       fly()
-      first = show()
+      first = { ...show(), near: near() }
       home()
       // In a window out of sight, the game would get no frames, but its timers would ring.
       const go = () => (document.hidden ? time.hold() : time.go())

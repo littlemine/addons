@@ -46,8 +46,8 @@ interface Step {
 }
 interface Work {
   steps: Step[]
-  /** The wish was finished with so many steps, and goes on. */
-  finished?: number
+  /** Each time that the wish was finished and went on, with so many steps. */
+  finished?: number[]
 }
 /** What several rounds have made of a file. `mixed`: it can't be taken back, as somebody else has worked on it between
  *  two of them or there is no copy. */
@@ -183,7 +183,7 @@ export class History {
       const after = now.has(path) ? this.store(join(this.root, path)) : undefined
       // The editor may have ended, or the disk been full, when this was written down and not yet looked at. The copy from
       // before it can be gone then.
-      const last = work.steps.slice(work.finished).findLast(s => s.path === path)
+      const last = work.steps.slice(work.finished?.at(-1)).findLast(s => s.path === path)
       const lost = !before && !!old && !old.bare
       if (last && last.after === after && (last.before === before || lost)) continue
       work.steps.push({ path, before, after, bare: old?.bare || lost || undefined })
@@ -218,17 +218,23 @@ export class History {
 
   /** The wish was finished and goes on. If that comes to nothing, `back` leads here. */
   mark(id: number) {
-    const { steps } = this.read(id)
-    save(this.file(id), { steps, finished: steps.length })
+    const { steps, finished = [] } = this.read(id)
+    save(this.file(id), { steps, finished: [...finished, steps.length] })
+  }
+  /** Whether there is anything after the last mark. */
+  since(id: number): boolean {
+    const { steps, finished } = this.read(id)
+    return steps.length > (finished?.at(-1) ?? 0)
   }
   unmark(id: number) {
     save(this.file(id), { steps: this.read(id).steps })
   }
   /** Only what came after the mark is taken back. Returns what the wish has changed then, too. */
   back(id: number, later: number[] = []): Moved & { changes: Change[] } {
-    const { steps, finished = steps.length } = this.read(id)
-    const moved = this.move(whole(steps.slice(finished)).map(turned), later)
-    const work = { steps: steps.slice(0, finished) }
+    const { steps, finished = [] } = this.read(id)
+    const end = finished.at(-1) ?? steps.length
+    const moved = this.move(whole(steps.slice(end)).map(turned), later)
+    const work = { steps: steps.slice(0, end), finished: finished.slice(0, -1) }
     save(this.file(id), work)
     return { changes: changesOf(work.steps), ...moved }
   }

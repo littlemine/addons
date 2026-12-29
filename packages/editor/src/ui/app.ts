@@ -95,6 +95,8 @@ const again = h(
 const fold = h('button', { id: 'fold', onclick: turnOver })
 function turnOver() {
   folded = !folded
+  // The keys fly.
+  if (folded) game.focus()
   show()
 }
 const note = h('p', { id: 'note', role: 'status' })
@@ -131,16 +133,19 @@ document.body.append(game, svg, side, fold, cover, pill)
 // ---- To and from the game ----
 const post = (m: ToGame) => game.contentWindow?.postMessage(m, origin)
 function tell(what: 'hold' | 'go' | 'home') {
-  if (what === 'go') {
-    game.focus()
-    pins.clear()
-  }
+  if (what !== 'hold') game.focus()
+  if (what === 'go') forget()
   post({ do: what })
+}
+/** What they have marked is for their next words, and of no use once the game goes on. */
+function forget() {
+  pins.clear()
+  shapes = {}
 }
 
 let packed: ((p?: Pack, whole?: boolean) => void) | undefined
 /** What is in the game now. With a tape, it is held first. */
-const pack = (what: { models?: boolean; tape?: boolean } = {}) =>
+const pack = (what: { models?: boolean; tape?: boolean; near?: boolean } = {}) =>
   new Promise<Pack | undefined>(done => {
     packed?.()
     const late = setTimeout(() => packed?.(), PACKED)
@@ -183,7 +188,7 @@ addEventListener('message', e => {
   } else if (m.is === 'going') {
     held = roamed = lost = false
     fresh = true
-    pins.clear()
+    forget()
     notice = ''
     problem = undefined
   } else if (m.is === 'free') {
@@ -250,7 +255,7 @@ async function load(back = true) {
   lost = started = spoken = held = roamed = trying = false
   errors = []
   // What the creator has marked meanwhile is for their next words.
-  if (!back) pins.clear()
+  if (!back) forget()
   svg.replaceChildren()
   notice =
     back && kept && !kept.tape
@@ -286,7 +291,7 @@ const watch = () =>
 
 function here(back: boolean) {
   // The agent's keys have led to another page, and this one has said nothing.
-  if (trying) return void arrived({ is: 'back', off: 0, missed: 0, trial: { words: '', tried: [] } })
+  if (trying) return void arrived({ is: 'back', off: 0, missed: 0, trial: { tried: [] } })
   // Some games load themselves again for a new round, and Vite does it for a package that is new to it.
   if (started) {
     held = roamed = false
@@ -343,12 +348,12 @@ async function arrived({ off, missed, trial }: Extract<FromGame, { is: 'back' }>
     notice = `The game went another way this time. Its camera is ${off!.toFixed(1)} away from where it was.`
   else if (missed)
     notice = 'The game went another way this time. Some of what you clicked or typed is not there any more.'
-  const { picture, moment } = (await pack()) ?? {}
+  const { picture, near, moment } = (await pack({ near: true })) ?? {}
   if (mine !== turn) return
   returning = undefined
   if (kept && picture && !lost) kept.picture = picture
   show()
-  await up({ off, missed, picture, words: moment?.words })
+  await up({ off, missed, picture, near, words: moment?.words })
 }
 
 // ---- The host ----
@@ -488,7 +493,8 @@ function wishOf(wish: Wish) {
     const choices = (wish.choices ?? []).map(c => h('button', { onclick: () => void say(c) }, c))
     if (wish.wants === 'place')
       choices.unshift(h('button', { onclick: () => tell('go') }, 'Play to get there'))
-    choices.push(h('button', { class: 'quiet', onclick: () => void act({ do: 'stop' }) }, 'Never mind'))
+    const drop = wish.finished ? 'Drop this round' : changes.length ? 'Drop the change' : 'Never mind'
+    choices.push(h('button', { class: 'quiet', onclick: () => void act({ do: 'stop' }) }, drop))
     parts.push(h('div', { class: 'choices' }, ...choices))
   }
   if (wish.stage === 'stopped') {
@@ -601,6 +607,7 @@ function show() {
             'aria-label': `Remove mark ${n}`,
             onclick: () => {
               pins.delete(n)
+              delete shapes[n]
               post({ do: 'unpin', n })
               count()
               show()

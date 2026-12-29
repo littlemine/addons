@@ -5,6 +5,7 @@ import type { Camera, Material, Mesh, Object3D, OrthographicCamera, PerspectiveC
 import { Matrix4 } from 'three/src/math/Matrix4.js'
 import { Quaternion } from 'three/src/math/Quaternion.js'
 import { Vector3 } from 'three/src/math/Vector3.js'
+import { isBare } from './pick.ts'
 import type { Inner, View } from './stage.ts'
 
 /** Something that a shader reads. */
@@ -40,6 +41,8 @@ export class FreeCamera {
   zoom = 1
   /** Everything closer than this is left out of the picture. */
   cut?: number
+  /** A magnifying glass: everything is so many times larger, and this point of the picture stays where it is. */
+  glass?: { x: number; y: number; by: number }
   readonly view: View
   private readonly world: Matrix4
   private readonly lens: Matrix4
@@ -71,7 +74,7 @@ export class FreeCamera {
     const all = [material ?? []].flat() as Material[]
     if (!isMesh || !all.length || !all.every(m => m?.side === BACK_SIDE) || !geometry?.attributes?.position)
       return false
-    if (!geometry.boundingSphere) geometry.computeBoundingSphere()
+    if (!geometry.boundingSphere && !isBare(o)) geometry.computeBoundingSphere()
     const radius = (geometry.boundingSphere?.radius ?? 0) * o.matrixWorld.getMaxScaleOnAxis()
     const from = new Vector3().setFromMatrixPosition(o.matrixWorld as unknown as Matrix4).sub(this.at)
     return from.projectOnPlane(this.up).length() < radius * 0.002
@@ -115,8 +118,17 @@ export class FreeCamera {
   }
 
   private get seen() {
-    if (this.zoom === 1) return this.lens.clone()
-    return new Matrix4().makeScale(this.zoom, this.zoom, 1).multiply(this.lens)
+    const seen = new Matrix4().makeScale(this.zoom, this.zoom, 1).multiply(this.lens)
+    if (!this.glass) return seen
+    const { x, y, by } = this.glass
+    const [px, py] = this.sides(x, y).map(v => v * (1 - by))
+    return new Matrix4().set(by, 0, 0, px!, 0, by, 0, py!, 0, 0, 1, 0, 0, 0, 0, 1).multiply(seen)
+  }
+
+  /** A point of the picture, with (0, 0) at the top left, as a lens counts it: from -1 to 1, and up. */
+  private sides(x: number, y: number): [number, number] {
+    const { area } = this.view
+    return [((x - area.x) / area.w) * 2 - 1, 1 - ((y - area.y) / area.h) * 2]
   }
 
   /** The two numbers of a lens that say which depths are in the picture, for a near plane at `near`. */
@@ -145,20 +157,16 @@ export class FreeCamera {
   /** The same for a depth as the lens gives it. Nothing for the far end. */
   behind(x: number, y: number, depth: number | undefined): Vector3 | undefined {
     if (depth === undefined) return
-    const { area } = this.view
-    const at = [((x - area.x) / area.w) * 2 - 1, 1 - ((y - area.y) / area.h) * 2] as const
     const back = this.seen.invert()
-    const point = new Vector3(...at, depth).applyMatrix4(back)
+    const point = new Vector3(...this.sides(x, y), depth).applyMatrix4(back)
     const { far } = this.view.camera as PerspectiveCamera
     return Number.isFinite(point.z) && -point.z < far * 0.999 ? point.applyMatrix4(this.matrix) : undefined
   }
 
-  /** From a point of the picture, with (0, 0) at the top left, to a line in the world. */
+  /** From a point of the picture to a line in the world. */
   ray(x: number, y: number): { from: Vector3; way: Vector3 } {
-    const { area } = this.view
     const back = this.seen.invert().premultiply(this.matrix)
-    const px = ((x - area.x) / area.w) * 2 - 1
-    const py = 1 - ((y - area.y) / area.h) * 2
+    const [px, py] = this.sides(x, y)
     const deep = new Vector3(px, py, 0.5).applyMatrix4(back)
     if (!this.flat) return { from: this.at.clone(), way: deep.sub(this.at).normalize() }
     // Straight lines, each from where the picture begins. Its depth goes from -1 to 1 for WebGL and from 0 to 1, or back,

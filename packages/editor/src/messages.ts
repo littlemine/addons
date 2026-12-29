@@ -48,6 +48,8 @@ export interface Moment {
   camera?: { at: Triple; ahead: Triple; right: Triple; angle?: number }
   /** Whether the creator looks from somewhere else than the game does. */
   roamed: boolean
+  /** Where the game's own camera still is, if they have flown away from it. */
+  own?: Stand
   scene: string
   /** The words on the page over the game. */
   words: string
@@ -106,15 +108,27 @@ export interface Tried extends Part {
   to?: Stand
   far: number
   picture?: string
-  words: string
+  words?: string
 }
 
-/** What the page's script is started with. `play`: what is to be tried at the end of the tape. `store`: what is kept in
- *  the browser, for a page that gets no tape any more, as the game loads itself again on every one. */
+/** A place in the world that the creator has pointed at, and what is around it, from close by. */
+export interface Spot {
+  n: number
+  point: Triple
+}
+export interface Near {
+  n: number
+  picture: string
+}
+
+/** What the page's script is started with. `play`: what is to be tried at the end of the tape. `spots`: what the agent
+ *  wants to see from close by. `store`: what is kept in the browser, for a page that gets no tape any more, as the game
+ *  loads itself again on every one. */
 export interface Start {
   editor: string
   tape?: Tape
   play?: Part[]
+  spots?: Spot[]
   store?: Tape['store']
 }
 
@@ -124,15 +138,19 @@ export type ToGame =
   | { do: 'home' }
   /** Without a number, all of them. The next one gets the number `next`. */
   | { do: 'unpin'; n?: number; next?: number }
-  | { do: 'pack'; models?: boolean; tape?: boolean }
+  /** `near`: the spots that this page was started with, too. */
+  | { do: 'pack'; models?: boolean; tape?: boolean; near?: boolean }
 
 export interface Pack {
   moment: Moment
   tape?: Tape
   picture?: string
+  near?: Near[]
   /** The clicked objects that were made in code, as GLB files in base64, by the number of their pin. */
   models: Record<number, string>
 }
+/** What the page shows. */
+export type Shown = { picture?: string; near?: Near[]; words?: string }
 export type FromGame =
   | { is: 'here'; back: boolean }
   | { is: 'held' }
@@ -147,7 +165,7 @@ export type FromGame =
   /** The reloaded game stands at the end of its tape. `off`: how far its camera is from where it was. `missed`: how often
    *  the creator had clicked or typed on something that is not there now. `trial`: what the page showed there, and then
    *  what the agent wanted to try was played. That game is not the creator's any more. */
-  | { is: 'back'; off?: number; missed: number; trial?: { picture?: string; words: string; tried: Tried[] } }
+  | { is: 'back'; off?: number; missed: number; trial?: Shown & { tried: Tried[] } }
   | { is: 'trying' }
   | { is: 'error'; text: string }
 
@@ -179,8 +197,9 @@ export interface Wish {
   marks?: number
   /** What is still wrong with it. */
   open?: string[]
-  /** It was finished once and goes on. Until that is finished too, a step back leads there, with what was still wrong. */
-  finished?: Pick<Wish, 'open'>
+  /** Each time that it was finished and went on, with what was still wrong. Until nothing is, a step back leads to the
+   *  last of them. */
+  finished?: Pick<Wish, 'open'>[]
   /** What the agent had changed by this time could not be written down yet. */
   unkept?: number
 }
@@ -210,17 +229,15 @@ export type Action =
   | { do: 'redo'; id: number }
   /** `picture`: what the creator saw where it ends. */
   | { do: 'tape'; tape?: Tape; picture?: string }
-  /** The game of this load is up. `off`, `missed`, `tried`: as in `back`. `picture`, `words`: what it shows there. */
-  | {
+  /** The game of this load is up. `off`, `missed`, `tried`: as in `back`. */
+  | ({
       do: 'loaded'
       load: number
       errors: string[]
       off?: number
       missed?: number
-      picture?: string
-      words?: string
       tried?: Tried[]
-    }
+    } & Shown)
 
 /** A camera that is further away than this from where it was, in the game's units, is somewhere else. */
 export const NEAR = 0.5

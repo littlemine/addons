@@ -58,7 +58,7 @@ function agent(root) {
       if (heard.length === 1)
         return { outcome: 'ask', say: 'Where should it be?', wants: 'place', choices: [] }
       // It is content with what it sees.
-      if (text.includes('Hold all this against the wish')) return { outcome: 'done', say }
+      if (text.includes('The game runs with your change')) return { outcome: 'done', say }
       const size = text.includes('Three times.') ? 3 : 2
       const old = readFileSync(file, 'utf8')
       // One object more before those that are placed by chance.
@@ -116,6 +116,18 @@ async function run(browser, build, port) {
     const wait = ms => page.waitForTimeout(ms)
     const picture = async () =>
       (await page.screenshot({ clip: { x: 200, y: 60, width: 400, height: 480 } })).toString('base64')
+    /** How much of the player a picture for the agent shows. */
+    const redIn = data =>
+      page.evaluate(async data => {
+        const image = await createImageBitmap(await (await fetch(`data:image/jpeg;base64,${data}`)).blob())
+        const paper = new OffscreenCanvas(image.width, image.height).getContext('2d')
+        paper.drawImage(image, 0, 0)
+        const all = paper.getImageData(0, 0, image.width, image.height).data
+        let sum = 0
+        for (let i = 0; i < all.length; i += 4)
+          sum += all[i] > 90 && 2 * all[i + 1] < all[i] && 2 * all[i + 2] < all[i]
+        return sum
+      }, data)
     /** How much two pictures differ, from 0 to 255. */
     const unlike = (...pictures) =>
       page.evaluate(async all => {
@@ -154,6 +166,19 @@ async function run(browser, build, port) {
     await page.click('#home')
     await wait(200)
     assert.ok((await unlike(await picture(), still)) < 0.1, 'the game’s own view is the same as before')
+    // A button that they have clicked doesn't keep the keys for itself.
+    for (const button of [undefined, '#fold']) {
+      if (button) await page.click(button)
+      const before = await picture()
+      await page.keyboard.press('KeyW', { delay: 300 })
+      assert.ok(
+        (await unlike(await picture(), before)) > 3,
+        `they fly on after a click on ${button ?? '#home'}`,
+      )
+    }
+    await page.click('#fold')
+    await page.click('#home')
+    await wait(200)
 
     // The window gets another size, and the held picture fills it. The ground is in both corners below.
     const corner = async (x, y) => unlike(await dot(x, y), await dot(40, HIGH - 40))
@@ -208,11 +233,16 @@ async function run(browser, build, port) {
     assert.equal(editor.desk.state.wishes.length, 1, 'two rounds are one wish')
 
     // The agent has seen it run to the right and half the way back.
-    assert.equal(third.pictures.length, 4)
+    assert.equal(third.pictures.length, 6)
     const ways = third.text.matchAll(/That is ([\d.]+) from.* on the way is ([\d.]+)\./g)
     const [[, net, far], [, less]] = [...ways].map(w => w.map(Number))
     assert.ok(net > 4 && net < 6 && far >= net && less > 1.5 && less < 3.5, `it ran ${net}, ${less}`)
-    assert.match(third.text, /KeyA and Mouse down for 0\.\d+ s, picture 4\./)
+    assert.match(third.text, /KeyA and Mouse down for 0\.\d+ s, picture 6\./)
+    // What they had pointed at is shown again from close by. It is as large there, however coarse the screen is.
+    assert.match(third.text, /The next 2 show from close by what is around mark \d and mark \d now\./)
+    const [whole, piece, now] = await Promise.all([...first.pictures, third.pictures[2]].map(redIn))
+    assert.ok(Math.abs(piece / whole - 4) < 0.4, `${piece / whole} times as much of it in the piece`)
+    assert.ok(now / piece > 2.5 && now / piece < 5, `${now / piece} times as much of it after the change`)
 
     // The changed game is where the creator was. Nothing that the agent has played is in it, or kept.
     await page.waitForFunction(() => !document.body.classList.contains('returning'))

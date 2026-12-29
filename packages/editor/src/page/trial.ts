@@ -1,14 +1,14 @@
 // Plays the changed game on for a few seconds, with keys that the agent has chosen, so that it learns what comes of its
 // change. The game runs as it does for a player: in real time, with every picture, and with whatever it loads on the
 // way. This happens at the end of a tape, and the page is thrown away afterwards.
-import type { Part, Stand, Tried } from '../messages.ts'
+import type { Part, Shown, Stand, Tried } from '../messages.ts'
 
 export interface Trial {
   /** `again`: the key is still down, and the keyboard says so once more. */
   press(code: string, on: boolean, again?: boolean): void
   /** Where the game's own camera is now. */
   stand(): Stand | undefined
-  show(): Pick<Tried, 'picture' | 'words'>
+  show(): Shown
   /** The next frame of the screen, after the game's own. */
   frame(): Promise<void>
   /** The game's clock. */
@@ -29,7 +29,7 @@ export async function tryOut(parts: Part[], game: Trial, out: Tried[]): Promise<
   let at = game.now()
   for (const { keys, seconds } of parts) {
     const from = game.stand()
-    const part: Tried = { keys, seconds: 0, from, to: from, far: 0, words: '' }
+    const part: Tried = { keys, seconds: 0, from, to: from, far: 0 }
     out.push(part)
     // A key that the next part holds, too, stays down.
     for (const k of down) if (!keys.includes(k)) game.press(k, false)

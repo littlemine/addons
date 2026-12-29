@@ -6,6 +6,7 @@ import {
   type Action,
   type Part,
   type Start,
+  type Spot,
   type State,
   type Tape,
   type Tried,
@@ -15,7 +16,7 @@ import {
 } from '../messages.ts'
 import { type Agent, Stopped } from './agent.ts'
 import type { Answer } from './brief.ts'
-import { look, mark, past, told, trial } from './brief.ts'
+import { AGAIN, look, mark, past, told } from './brief.ts'
 import { added, types, unreadable } from './check.ts'
 import { Conflict, History, type Moved, save } from './history.ts'
 
@@ -78,6 +79,8 @@ export class Desk {
   private pages = 0
   /** What the agent wants to see after that. */
   private play?: Part[]
+  /** What the creator has pointed at for this wish last. */
+  private spots: Spot[] = []
   /** Files have changed that the running game does not have yet. */
   private untried = false
   /** The running game has something of the last wish in it. */
@@ -174,8 +177,8 @@ export class Desk {
    *  more than one. A game that loads itself again on every tape would do so forever. */
   forPage(): Omit<Start, 'editor'> {
     if (current(this.state)) this.tried = true
-    const { tape, play } = this
-    return this.pages++ < PAGES ? { tape, play } : { store: tape?.store }
+    const { tape, play, spots } = this
+    return this.pages++ < PAGES ? { tape, play, spots } : { store: tape?.store }
   }
 
   async act(action: Action): Promise<string | undefined> {
@@ -323,8 +326,18 @@ export class Desk {
   /** The wish is again what it was when the agent had finished it the last time. */
   private restore(wish: Wish, later?: number[]): Moved {
     const { changes, ...went } = this.history.back(wish.id, later)
-    Object.assign(wish, { changes, stage: 'done', open: wish.finished?.open, finished: undefined })
+    const [last, ...rest] = wish.finished!.toReversed()
+    const finished = rest.length ? rest.toReversed() : undefined
+    Object.assign(wish, { changes, stage: 'done', open: last!.open, finished })
     return went
+  }
+  /** A round that has changed nothing is none that one can step back over. The wish is as finished as it was before. */
+  private skip(wish: Wish): boolean {
+    if (!wish.finished || wish.unkept || this.history.since(wish.id)) return false
+    const { open } = wish
+    this.restore(wish)
+    wish.open = open
+    return true
   }
 
   /** What there is of a stopped change is taken back. It can still be brought back. If the wish was finished before, it
@@ -355,6 +368,8 @@ export class Desk {
         ? `${e.paths.join(', ')} changed meanwhile, so nothing was taken back.`
         : `Not all of it could be taken back: ${(e as Error).message}`
       wish.open = [why]
+      // They can still go on with one that was finished before.
+      if (wish.finished) wish.stage = 'failed'
       this.untried ||= !nothing
       news += ' What you had changed is still there.'
     }
@@ -371,7 +386,7 @@ export class Desk {
     wish.stage = 'failed'
     wish.doing = undefined
     wish.said.push({ by: 'agent', text: e.message })
-    if (wish.changes.length || this.untried) this.reload()
+    if (!this.skip(wish) && (wish.changes.length || this.untried)) this.reload()
     this.show()
   }
 
@@ -382,6 +397,8 @@ export class Desk {
     const pictures = all.filter(isPicture)
     this.before = isPicture(pack?.picture) ? pack.picture : undefined
     const said = { by: 'creator' as const, text, pictures: pictures.slice(0, 4) }
+    const spots = pins.flatMap(({ n, point, element }) => (point && !element ? { n, point } : []))
+    this.spots = [...(known ? this.spots : []), ...spots].slice(-4)
     const asked = known?.stage === 'asking'
     const over = known?.stage === 'done'
     const finished = over && this.fine(known)
@@ -412,10 +429,9 @@ export class Desk {
     wish.doing = 'Looking at the game'
     wish.marks = Math.max(wish.marks ?? 0, ...pins.map(p => Number(p.n) || 0))
     try {
-      // If it did not come to a good end since, the way back still leads to when it had.
-      if (over && !wish.finished) {
+      if (over) {
         this.history.mark(wish.id)
-        wish.finished = { open: wish.open }
+        wish.finished = [...(wish.finished ?? []), { open: wish.open }]
       }
       this.show()
       const others = this.others()
@@ -513,14 +529,19 @@ export class Desk {
       const late = this.late.splice(0)
       // Without a change it may want to see how the game is now, or try the same with better keys.
       const load = this.untried || !!play
-      if (!load && !(late.length && wish.changes.length)) {
+      if (!load && !(late.length && history.since(wish.id))) {
         // They only asked something. What goes wrong meanwhile is news for the next time.
         this.hear(late)
         break
       }
-      const { wrong, picture, tried, ...way } = load
-        ? await this.attempt(wish, play)
-        : { wrong: [...(wish.open ?? []), ...late] }
+      const {
+        wrong,
+        still,
+        picture,
+        near = [],
+        tried,
+        ...way
+      } = load ? await this.attempt(wish, play) : { wrong: [...(wish.open ?? []), ...late] }
       if (this.stopping) throw new Stopped()
       this.others()
       // If it still goes wrong with a newer change, the game has said so again.
@@ -528,23 +549,29 @@ export class Desk {
       wish.open = wrong.length ? wrong : undefined
       if (load && !wish.changes.length) old = wrong.map(plain)
       const bad = wrong.some(e => !old.includes(plain(e)))
-      const views = tried?.flatMap(t => t.picture ?? []) ?? []
       const both = picture && this.before ? [this.before, picture] : []
-      const more = { tried, asked: play, changed: wish.changes.length > 0, moved: this.moved }
-      if (bad && mend < MENDS) {
-        mend++
-        wish.doing = 'Mending what did not work'
-        text = `Something went wrong after your change:\n${wrong.join('\n')}\nFind the cause and mend it. If it was there before your change, say so and leave it.${tried?.length ? `\n${trial({ ...more, tried, first: 1 })}` : ''}`
-        sent = views
-      } else if (!bad && left && (play || way.lost || (first && both.length))) {
-        if (first) looked = true
-        else mend++
-        wish.doing = 'Looking at the result'
-        text = look({ ...way, ...more, pictures: both.length, last: mend === MENDS })
-        if (wrong.length)
-          text = `The game says this, and did so before you changed anything for this wish:\n${wrong.join('\n')}\n${text}`
-        sent = [...both, ...views]
-      } else break
+      // An error may go back to it once more than a look, so that its last change is none that nobody has tried.
+      if (bad ? mend > MENDS : !(left && (play || way.lost || (first && both.length)))) break
+      if (first && !bad) looked = true
+      else mend++
+      wish.doing = bad ? 'Mending what did not work' : 'Looking at the result'
+      const before = [...(bad ? [] : wrong), ...(still ?? [])]
+      text = [
+        bad &&
+          `Something went wrong after your change:\n${wrong.join('\n')}\nFind the cause. Mend it if this change or an earlier one of yours has brought it, and leave it if not.`,
+        before.length &&
+          `The game says this, and did so before you changed anything for this wish:\n${before.join('\n')}`,
+        still
+          ? look({
+              ...way,
+              ...{ tried, asked: play, changed: wish.changes.length > 0, moved: this.moved },
+              ...{ pictures: both.length, close: near.map(s => s.n), last: mend >= MENDS },
+            })
+          : AGAIN,
+      ]
+        .filter(Boolean)
+        .join('\n')
+      sent = [...both, ...near.map(s => s.picture), ...(tried?.flatMap(t => t.picture ?? []) ?? [])]
       text = [...this.news, text].join('\n')
       news = this.news.length
       wish.stage = 'working'
@@ -552,6 +579,7 @@ export class Desk {
     }
     wish.stage = 'done'
     wish.said.push({ by: 'agent', text: say })
+    this.skip(wish)
     if (this.fine(wish)) {
       history.unmark(wish.id)
       wish.finished = undefined
@@ -560,12 +588,14 @@ export class Desk {
     this.show()
   }
 
-  /** Loads the changed game. Returns whatever is wrong now and was not before, and what it looks like. `play`: what is to
-   *  be tried in it. */
+  /** Loads the changed game. Returns whatever is wrong now and was not before, `still` what it goes on saying, and what it
+   *  looks like. `play`: what is to be tried in it. */
   private async attempt(
     wish: Wish,
     play?: Part[],
-  ): Promise<{ wrong: string[]; lost?: boolean } & Partial<Omit<Loaded, 'do' | 'load' | 'errors'>>> {
+  ): Promise<
+    { wrong: string[]; still?: string[]; lost?: boolean } & Partial<Omit<Loaded, 'do' | 'load' | 'errors'>>
+  > {
     const { root } = this.options
     const broken = await unreadable(root, wish.changes)
     if (broken.length || this.stopping) return { wrong: broken }
@@ -577,14 +607,15 @@ export class Desk {
     const [loaded, before, types] = await Promise.all([seen, this.typesBefore, this.types()])
     const now = types ?? []
     this.fresh = false
-    const { errors = [], picture, off, missed, words } = loaded ?? {}
+    const { errors = [], picture, near, off, missed, words } = loaded ?? {}
     // Without anything to hold them against, those in the files that it has changed are its own.
     const own = now.filter(e => wish.changes.some(({ path }) => e.startsWith(`${path}(`)))
     const wrong = [
       ...new Set([...this.strange(errors, wish.id), ...(before ? added(before, now) : own).slice(0, 12)]),
     ]
-    const shown = (p?: string) => (isPicture(p) ? p : undefined)
     // The game's page has written this.
+    const shown = (p?: string) => (isPicture(p) ? p : undefined)
+    const close = near?.filter(s => this.spots.some(p => p.n === s.n) && isPicture(s.picture))
     const tried = loaded?.tried
       ?.slice(0, play?.length)
       .map((t): Tried => ({ ...t, picture: shown(t.picture) }))
@@ -598,7 +629,9 @@ export class Desk {
           const still = w.open.filter(e => unknown(e) || [...errors, ...now].some(n => plain(n) === plain(e)))
           w.open = still.length ? still : undefined
         }
-    return { wrong, picture: shown(picture), off, missed, lost, words, tried: play && (tried ?? []) }
+    const views = { picture: shown(picture), near: close, words }
+    const still = errors.map(e => String(e).slice(0, 600)).filter(e => !wrong.includes(e))
+    return { wrong, still: still.slice(0, 6), ...views, off, missed, lost, tried: play && (tried ?? []) }
   }
 
   /** What is not finished is taken back, as if the creator had stopped it. A question can wait. */
