@@ -9,7 +9,7 @@ export interface Player {
   repeat(step: Step): void
   /** Whether what the step is done to is there. */
   ready(step: Step): boolean
-  /** Whether the game has set up anything that goes on. */
+  /** Whether the game's scripts have run. */
   begun(): boolean
   /** How many objects the game has put into scenes, and how many random numbers it has drawn. */
   signs(): [objects: number, chances: number]
@@ -94,8 +94,8 @@ export async function playBack(
   let next = 0
   let told = game.now()
   game.draw(false)
-  if (steps.length > 1 && !(await until(game.begun, PATIENCE + 2 * steps[1]![1])))
-    return { through: 0, missed }
+  // Some games do nothing at all before the first click. That is on the tape.
+  await until(game.begun, PATIENCE + 2 * (steps[1]?.[1] ?? 0))
   for (const [i, step] of steps.entries()) {
     if (step[0] === 3) continue
     time = step[1]

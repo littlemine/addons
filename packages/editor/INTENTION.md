@@ -13,7 +13,7 @@ Change a test below only together with its rule.
 | **The game does not know.** It is served by its own command, in a page of its own. The layer takes hold of time, input, sound, storage and the camera from outside, and puts nothing into the project. | `host`, `browser` |
 | **A pause is a real one.** Clocks, frames, timers and input stand still, and go on without a leap. | `time`, `browser` |
 | **Looking around leaves no trace.** The creator can fly anywhere in the paused game. The game finds its own camera where it left it. | `browser` |
-| **One wish is one edit.** It may take many rounds: the agent asks, the creator flies somewhere and points, the agent goes on, the creator wants it a little different. It is one step to undo. | `desk`, `browser` |
+| **One wish is one edit.** It may take many rounds: the agent asks, the creator flies somewhere and points, the agent goes on, the creator wants it a little different. It is one step to undo. A round that comes to nothing costs nothing that was finished before. | `desk`, `browser` |
 | **The game's own files are the result.** There is no list of patches and no export step. After a wish the project is as if the agent had always written it so. | `desk`, `host` |
 | **The creator's work is theirs.** Undo gives back exactly what a wish changed. It never writes over what somebody has changed since. | `host`, `desk` |
 | **Back to the same moment.** The changed game is loaded again and plays by itself to where the creator paused. If it comes out somewhere else, the editor says so. | `time`, `browser` |

@@ -10,8 +10,9 @@ const SCRIPTS: Record<string, Loader> = {
   '.ts': 'ts',
   '.mts': 'ts',
   '.tsx': 'tsx',
-  '.js': 'js',
-  '.mjs': 'js',
+  // Many a project writes JSX in these, too.
+  '.js': 'jsx',
+  '.mjs': 'jsx',
   '.jsx': 'jsx',
 }
 

@@ -49,7 +49,15 @@ function agent(root) {
       if (heard.length === 1)
         return { outcome: 'ask', say: 'Where should it be?', wants: 'place', choices: [] }
       const size = text.includes('Three times.') || heard.at(-2).text.includes('Three times.') ? 3 : 2
-      writeFileSync(file, readFileSync(file, 'utf8').replace(/PLAYER_SIZE = \d/, `PLAYER_SIZE = ${size}`))
+      const old = readFileSync(file, 'utf8')
+      // One object more before those that are placed by chance.
+      const hat = size === 3 ? 'scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)))\n' : ''
+      writeFileSync(
+        file,
+        old
+          .replace(/PLAYER_SIZE = \d/, `PLAYER_SIZE = ${size}`)
+          .replace('const crates', `${hat}const crates`),
+      )
       return { outcome: 'done', say: `It is ${size === 3 ? 'three times' : 'twice'} as big.` }
     },
     async stop() {},
@@ -144,9 +152,12 @@ async function run(browser, build, port) {
     await wait(300)
     assert.ok((await unlike(await picture(), still)) < 0.1, 'and back')
 
-    // It goes on as if nothing had happened.
+    // It goes on as if nothing had happened, also after a click.
+    await page.mouse.click(WIDE / 2, HIGH * 0.5)
+    await page.waitForSelector('.chip')
     await page.click('text=Play on')
     await wait(400)
+    assert.equal(await frame().evaluate(() => document.adoptedStyleSheets.length), 0)
     const after = await game()
     // The pause took longer than a second. A slow start of the game is its own affair.
     assert.ok(after.longest < Math.max(0.6, held.longest + 0.01), `a step of ${after.longest} s`)
@@ -185,6 +196,11 @@ async function run(browser, build, port) {
     await page.keyboard.type('Three times.')
     await page.keyboard.press('Enter')
     await page.waitForSelector('text=It is three times as big.', { timeout: 60_000 })
+    alike(
+      { ...(await game()), size: 1, longest: 0 },
+      { ...there, longest: 0 },
+      'one more object moves no other',
+    )
     assert.equal((await game()).size, 3)
     assert.equal(editor.desk.state.wishes.length, 1)
 

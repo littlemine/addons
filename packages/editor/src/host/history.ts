@@ -1,6 +1,6 @@
 // One wish, one step back. A copy of the project's files as they were last seen lies outside the project. What an agent
 // has changed in a round is what differs from it at the end of that round. Nothing here needs git, or touches it.
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   constants,
@@ -17,8 +17,8 @@ import {
 import { basename, dirname, join } from 'node:path'
 import type { Change } from '../messages.ts'
 
-/** Folders that are made from the project, or that belong to other tools. */
-const NOT = new Set(['node_modules', 'dist', 'build', 'out', 'coverage'])
+/** What a package makes of itself lies beside its manifest under these names. Elsewhere they are names like any other. */
+const MADE = new Set(['dist', 'build', 'out', 'coverage'])
 
 /** Where a disk can't share the room of a file, one that is larger than this is not copied. */
 const LARGE = 64 * 2 ** 20
@@ -38,6 +38,10 @@ interface Kept {
   after?: string
   /** It can't be taken back, as somebody else has worked on it between two rounds of the wish or there is no copy. */
   mixed?: boolean
+}
+/** Of a wish that was finished once and goes on: `now` is what the file was when it went on. */
+interface Good extends Kept {
+  now?: string
 }
 
 /** Changed by somebody else since. */
@@ -67,17 +71,21 @@ export class History {
     this.look()
   }
 
+  /** The project's files. Others may write there at the same time, so any of them can be gone a moment later. */
   private list(): Map<string, Seen> {
     const out = new Map<string, Seen>()
     const walk = (folder: string) => {
-      for (const e of readdirSync(join(this.root, folder), { withFileTypes: true })) {
-        if (e.name.startsWith('.') || (e.isDirectory() && NOT.has(e.name))) continue
+      const all = unlessGone(() => readdirSync(join(this.root, folder), { withFileTypes: true })) ?? []
+      const made = (name: string) =>
+        name === 'node_modules' || (MADE.has(name) && all.some(e => e.name === 'package.json'))
+      for (const e of all) {
+        if (e.name.startsWith('.') || (e.isDirectory() ? made(e.name) : e.name.endsWith('.log'))) continue
         const path = folder ? `${folder}/${e.name}` : e.name
         // A link leads somewhere that is not this project's.
         if (e.isDirectory()) walk(path)
         else if (e.isFile()) {
-          const { size, mtimeMs, ctimeMs } = statSync(join(this.root, path))
-          out.set(path, { size, time: mtimeMs, touched: ctimeMs })
+          const s = statSync(join(this.root, path), { throwIfNoEntry: false })
+          if (s) out.set(path, { size: s.size, time: s.mtimeMs, touched: s.ctimeMs })
         }
       }
     }
@@ -90,17 +98,18 @@ export class History {
   look(): string[] {
     const now = this.list()
     const out = [...now].filter(([path, s]) => this.differs(path, s)).map(([path]) => path)
+    // First, as a name that is only written differently now may be the same file.
+    const gone = [...this.seen.keys()].filter(path => !now.has(path))
+    for (const path of gone) {
+      rmSync(join(this.home, 'now', path), { force: true })
+      this.seen.delete(path)
+    }
     const bare = copy(
       out.map(path => [join(this.root, path), join(this.home, 'now', path)]),
       LARGE,
     )
     for (const path of out) this.seen.set(path, { ...now.get(path)!, bare: bare.has(join(this.root, path)) })
-    for (const path of [...this.seen.keys()])
-      if (!now.has(path)) {
-        rmSync(join(this.home, 'now', path), { force: true })
-        this.seen.delete(path)
-        out.push(path)
-      }
+    out.push(...gone)
     if (out.length) writeFileSync(join(this.home, 'now.json'), JSON.stringify([...this.seen]))
     return out
   }
@@ -112,13 +121,22 @@ export class History {
     return !!old.bare || !same(join(this.root, path), join(this.home, 'now', path))
   }
 
+  private file(id: number, kind = '') {
+    return join(this.home, 'kept', `${id}${kind}.json`)
+  }
+  private read<T extends Kept>(id: number, kind?: string): T[] {
+    const file = this.file(id, kind)
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []
+  }
+
   /** Everything that is new since the last look belongs to this wish. Returns all that the wish has changed so far, and
-   *  whether any of it is new. */
-  keep(id: number): { changes: Change[]; more: boolean } {
-    const file = join(this.home, 'kept', `${id}.json`)
-    let kept: Kept[] = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []
+   *  whether any of it is new. `until`: what was touched later than this is somebody else's. */
+  keep(id: number, until = Infinity): { changes: Change[]; more: boolean } {
+    let kept = this.read(id)
     const now = this.list()
-    const paths = [...now].filter(([path, s]) => this.differs(path, s)).map(([path]) => path)
+    const paths = [...now]
+      .filter(([path, s]) => s.touched <= until && this.differs(path, s))
+      .map(([path]) => path)
     for (const path of this.seen.keys()) if (!now.has(path)) paths.push(path)
     for (const path of paths.sort()) {
       const old = this.seen.get(path)
@@ -131,43 +149,111 @@ export class History {
       } else kept.push({ path, before, after, mixed: old?.bare })
     }
     kept = kept.filter(k => k.before !== k.after || k.mixed)
-    writeFileSync(file, JSON.stringify(kept))
+    writeFileSync(this.file(id), JSON.stringify(kept))
     this.look()
-    const kind = ({ before, after }: Kept) =>
-      before === undefined ? 'new' : after === undefined ? 'gone' : 'changed'
-    return { changes: kept.map(k => ({ path: k.path, kind: kind(k) })), more: paths.length > 0 }
+    return { changes: kept.map(changeOf), more: paths.length > 0 }
   }
 
-  private store(file: string): string {
+  private store(file: string): string | undefined {
     const name = hash(file)
+    if (!name) return
     const to = join(this.home, 'kept', name)
     if (!existsSync(to)) copy([[file, to]])
-    return name
+    return existsSync(to) ? name : undefined
   }
 
-  undo(id: number) {
-    this.swap(id, 'after', 'before')
+  /** These return how many files are others now. */
+  undo(id: number): number {
+    return this.move(this.read(id).map(k => ({ ...k, from: k.after, to: k.before })))
   }
-  redo(id: number) {
-    this.swap(id, 'before', 'after')
+  redo(id: number): number {
+    return this.move(this.read(id).map(k => ({ ...k, from: k.before, to: k.after })))
   }
 
-  private swap(id: number, from: 'before' | 'after', to: 'before' | 'after') {
-    const kept: Kept[] = JSON.parse(readFileSync(join(this.home, 'kept', `${id}.json`), 'utf8'))
+  /** The wish was finished and goes on. If that comes to nothing, `back` leads here. */
+  mark(id: number) {
+    const good = this.read(id).map(k => ({ ...k, now: this.store(join(this.root, k.path)) }))
+    writeFileSync(this.file(id, '.good'), JSON.stringify(good))
+  }
+  unmark(id: number) {
+    rmSync(this.file(id, '.good'), { force: true })
+  }
+  marked(id: number) {
+    return existsSync(this.file(id, '.good'))
+  }
+  /** Only what came after the mark is taken back. Returns what the wish has changed then, too. */
+  back(id: number): { changes: Change[]; moved: number } {
+    const [all, good] = [this.read(id), this.read<Good>(id, '.good')]
+    const [last, then] = [all, good].map(list => new Map(list.map(k => [k.path, k]))) as [
+      Map<string, Kept>,
+      Map<string, Good>,
+    ]
+    const moved = this.move(
+      [...new Set([...last.keys(), ...then.keys()])].map(path => {
+        const [l, g] = [last.get(path), then.get(path)]
+        // What is not on the list any more is as it was before the wish.
+        return {
+          path,
+          from: l ? l.after : g!.before,
+          to: g ? g.now : l!.before,
+          mixed: !g && l!.mixed,
+        }
+      }),
+    )
+    const kept = good.map(({ now: _, ...k }) => k)
+    writeFileSync(this.file(id), JSON.stringify(kept))
+    this.unmark(id)
+    return { changes: kept.map(changeOf), moved }
+  }
+
+  private move(steps: { path: string; from?: string; to?: string; mixed?: boolean }[]): number {
+    const all = steps.filter(k => k.from !== k.to || k.mixed)
     const file = (path: string) => join(this.root, path)
-    const now = (path: string) => (existsSync(file(path)) ? hash(file(path)) : undefined)
-    const other = kept.filter(k => k.mixed || now(k.path) !== k[from])
-    // Nobody's later work is written over.
-    if (other.length) throw new Conflict(other.map(k => k.path))
-    for (const k of kept)
-      if (k[to]) replace(join(this.home, 'kept', k[to]), file(k.path))
-      else rmSync(file(k.path), { force: true })
+    // By their names as they are written. A disk may not tell `Car.js` from `car.js`.
+    const there = this.list()
+    const now = (path: string) => (there.has(path) ? hash(file(path)) : undefined)
+    const other = all.filter(k => k.mixed || now(k.path) !== k.from)
+    // Nobody's later work is written over. What the project makes by itself, and git knows as such, is nobody's.
+    const made = other.length ? this.ignored(other.map(k => k.path)) : new Set()
+    const theirs = other.filter(k => !made.has(k.path))
+    if (theirs.length) throw new Conflict(theirs.map(k => k.path))
+    const mine = all.filter(k => !made.has(k.path))
+    for (const k of mine) if (!k.to) rmSync(file(k.path), { force: true })
+    for (const k of mine) if (k.to) replace(join(this.home, 'kept', k.to), file(k.path))
     this.look()
+    return mine.length
+  }
+
+  private ignored(paths: string[]): Set<string> {
+    const args = ['check-ignore', '-z', '--stdin']
+    // It says no by ending with 1, and that it is no repository with 128.
+    const { stdout } = spawnSync('git', args, { cwd: this.root, input: paths.join('\0'), encoding: 'utf8' })
+    return new Set((stdout ?? '').split('\0'))
   }
 }
 
-const hash = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex')
-const same = (a: string, b: string) => existsSync(b) && readFileSync(a).equals(readFileSync(b))
+const changeOf = ({ path, before, after }: Kept): Change => ({
+  path,
+  kind: before === undefined ? 'new' : after === undefined ? 'gone' : 'changed',
+})
+
+/** Nothing if the file is gone. To look first whether it is there would leave time for it to go. */
+function unlessGone<T>(f: () => T): T | undefined {
+  try {
+    return f()
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+}
+const read = (file: string) => unlessGone(() => readFileSync(file))
+const hash = (file: string) => {
+  const bytes = read(file)
+  return bytes && createHash('sha256').update(bytes).digest('hex')
+}
+function same(a: string, b: string) {
+  const [one, other] = [read(a), read(b)]
+  return !!one && !!other && one.equals(other)
+}
 
 /** Copies that share their room with the original until one of the two changes, where the disk can do that. Where it
  *  can't, files larger than `most` are left out and returned. */
@@ -179,12 +265,14 @@ function copy(files: [from: string, to: string][], most = Infinity): Set<string>
     mkdirSync(dirname(to), { recursive: true })
     // One that nobody may write to would be in the way.
     rmSync(to, { force: true })
-    const { dev, size } = statSync(from)
+    const { dev, size } = statSync(from, { throwIfNoEntry: false }) ?? {}
+    if (size === undefined) continue
     // Node never shares room on macOS. The system's own command does, on the same disk.
     if (process.platform === 'darwin' && dev === statSync(dirname(to)).dev) {
-      if (basename(from) !== basename(to)) execFileSync('/bin/cp', ['-c', from, to])
-      else folders.set(dirname(to), [...(folders.get(dirname(to)) ?? []), from])
-    } else if (size <= most) copyFileSync(from, to, constants.COPYFILE_FICLONE)
+      if (basename(from) === basename(to))
+        folders.set(dirname(to), [...(folders.get(dirname(to)) ?? []), from])
+      else if (spawnSync('/bin/cp', ['-c', from, to]).status) copyOne(from, to)
+    } else if (size <= most) copyOne(from, to)
     else
       try {
         copyFileSync(from, to, constants.COPYFILE_FICLONE_FORCE)
@@ -193,10 +281,16 @@ function copy(files: [from: string, to: string][], most = Infinity): Set<string>
       }
   }
   for (const [to, names] of folders)
-    for (let i = 0; i < names.length; i += 200)
-      execFileSync('/bin/cp', ['-c', ...names.slice(i, i + 200), `${to}/`])
+    for (let i = 0; i < names.length; i += 200) {
+      const some = names.slice(i, i + 200)
+      if (!spawnSync('/bin/cp', ['-c', ...some, `${to}/`]).status) continue
+      for (const f of some) if (!existsSync(join(to, basename(f)))) copyOne(f, join(to, basename(f)))
+    }
   return out
 }
+
+const copyOne = (from: string, to: string) =>
+  unlessGone(() => copyFileSync(from, to, constants.COPYFILE_FICLONE))
 
 /** Nobody ever reads half a file. */
 function replace(from: string, to: string) {

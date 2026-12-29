@@ -107,6 +107,10 @@ function serve(
     shell: !detached,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
+  // However this process ends, short of being killed.
+  const orphan = () => kill(child)
+  process.once('exit', orphan)
+  child.once('close', () => process.off('exit', orphan))
   return new Promise((done, fail) => {
     const said: string[] = []
     const hear = (data: string) => {
@@ -136,18 +140,24 @@ function serve(
   })
 }
 
-function end(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || !child.pid) return Promise.resolve()
-  return new Promise(done => {
-    child.once('close', () => done())
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'])
-    else
-      try {
-        process.kill(-child.pid!)
-      } catch {
-        done()
-      }
-  })
+/** With all that it has started. */
+function kill(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
+  if (process.platform === 'win32') return void spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'])
+  try {
+    process.kill(-child.pid!, signal)
+  } catch {
+    // It has ended by itself.
+  }
+}
+
+/** A command that takes no notice is ended by force. */
+async function end(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return
+  const over = new Promise(done => child.once('close', done))
+  kill(child)
+  const late = setTimeout(() => kill(child, 'SIGKILL'), 3000)
+  await over
+  clearTimeout(late)
 }
 
 export async function serveGame({
@@ -231,8 +241,10 @@ const hostOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, '')
 /** To the dev server, the page looks like its own. */
 function headersFor(from: URL, { headers }: IncomingMessage) {
   const out: IncomingMessage['headers'] = { ...headers, host: from.host }
-  if (out.origin) out.origin = from.origin
-  if (out.referer) out.referer = from.href
+  const own = `http://${headers.host}`
+  // A page from elsewhere is still one from elsewhere.
+  if (out.origin === own) out.origin = from.origin
+  if (out.referer?.startsWith(`${own}/`)) out.referer = from.origin + out.referer.slice(own.length)
   return out
 }
 
@@ -258,8 +270,10 @@ function relay(from: URL, request: IncomingMessage, response: ServerResponse, fr
   const asked = ask(options, answer => {
     const out = { ...answer.headers }
     if (out.location?.startsWith(from.origin)) out.location = out.location.slice(from.origin.length) || '/'
-    if (!page || !out['content-type']?.startsWith('text/html')) {
-      response.writeHead(answer.statusCode ?? 502, out)
+    const status = answer.statusCode ?? 502
+    // Neither a way to another address nor a message about an error is the game's page.
+    if (!page || status >= 300 || !out['content-type']?.startsWith('text/html')) {
+      response.writeHead(status, out)
       answer.pipe(response)
       return
     }
@@ -267,7 +281,7 @@ function relay(from: URL, request: IncomingMessage, response: ServerResponse, fr
     answer.on('data', (d: Buffer) => parts.push(d))
     answer.on('end', () => {
       for (const k of ['content-length', 'transfer-encoding', 'etag', 'x-frame-options']) delete out[k]
-      response.writeHead(answer.statusCode ?? 200, { ...out, ...framed() })
+      response.writeHead(status, { ...out, ...framed() })
       response.end(fresh(Buffer.concat(parts).toString('utf8')))
     })
   })
@@ -293,10 +307,13 @@ function find(root: string, url: URL, text: string, line: number, column: number
   const at = known ? known.originalLine + 1 : line
   const wanted = (whole ?? text).split('\n')[at - 1]?.trim()
   const pattern = `**/${(basename(name) || 'index.html').replace(/[[\]{}()*?!]/g, '?')}`
+  const made = (path: string) => Number(/(^|[\\/])(dist|build|out)[\\/]/.test(path))
   const like = globSync(pattern, {
     cwd: root,
-    exclude: n => /^(node_modules|dist|build|\..*)$/.test(basename(String(n))),
+    exclude: n => /^(node_modules|\..*)$/.test(basename(String(n))),
   })
+    // The author's own file, and not a copy that a build has made.
+    .sort((a, b) => made(a) - made(b))
     .map(path => ({ path, text: readFileSync(join(root, path), 'utf8') }))
     .filter(f => name.endsWith(basename(f.path)) || !basename(name))
   const same =

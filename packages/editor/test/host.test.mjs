@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   chmodSync,
   existsSync,
@@ -6,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,6 +22,7 @@ import { instructions, mark, told } from '../src/host/brief.ts'
 import { added, unreadable } from '../src/host/check.ts'
 import { commandOf, inject, serveGame } from '../src/host/game.ts'
 import { Conflict, History } from '../src/host/history.ts'
+import { servePage } from '../src/host/serve.ts'
 import { readSetup } from '../src/host/setup.ts'
 
 /** A folder with these files, gone after the test. */
@@ -117,6 +121,71 @@ test('two wishes that follow each other are taken back one by one', t => {
   assert.equal(game.read('a.js'), '1')
 })
 
+test('only what a package makes of itself is left out', t => {
+  const game = folder(t, {
+    'package.json': '{}',
+    'src/build/wall.js': '1',
+    'dist/game.js': '1',
+    'dev.log': '1',
+  })
+  const history = new History(game.root, folder(t).root)
+  for (const path of ['src/build/wall.js', 'dist/game.js', 'dev.log']) game.put(path, '2')
+  assert.deepEqual(history.keep(1).changes, [{ path: 'src/build/wall.js', kind: 'changed' }])
+})
+
+test('what the project makes anew all the time does not stand in the way of undo', t => {
+  const game = folder(t, { 'a.js': '1', 'made/list.js': '1', '.gitignore': 'made/' })
+  const git = (...args) => execFileSync('git', args, { cwd: game.root, stdio: 'ignore' })
+  git('init')
+  const history = new History(game.root, folder(t).root)
+  game.put('a.js', '2')
+  game.put('made/list.js', '2')
+  history.keep(1)
+  game.put('made/list.js', '3')
+  history.undo(1)
+  assert.deepEqual([game.read('a.js'), game.read('made/list.js')], ['1', '3'])
+})
+
+test('a name that is only written differently now is still the same work', t => {
+  const game = folder(t, { 'src/Player.js': '1' })
+  const history = new History(game.root, folder(t).root)
+  renameSync(join(game.root, 'src/Player.js'), join(game.root, 'src/player.js'))
+  history.look()
+  game.put('src/player.js', '2')
+  history.keep(1)
+  history.undo(1)
+  assert.equal(game.read('src/player.js'), '1')
+  rmSync(join(game.root, 'src/player.js'))
+  game.put('src/PLAYER.js', '3')
+  history.keep(2)
+  history.undo(2)
+  assert.deepEqual([readdirSync(join(game.root, 'src')), game.read('src/player.js')], [['player.js'], '1'])
+})
+
+test('others may write into the project all the while', async t => {
+  const game = folder(t, { 'a.js': '1' })
+  const history = new History(game.root, folder(t).root)
+  const busy = spawn(
+    process.execPath,
+    [
+      '-e',
+      `const fs = require('node:fs'); console.log('here')
+      for (;;) { fs.writeFileSync('scores.json.tmp', String(Math.random())); fs.renameSync('scores.json.tmp', 'scores.json') }`,
+    ],
+    { cwd: game.root },
+  )
+  try {
+    await once(busy.stdout, 'data')
+    for (const end = Date.now() + 400; Date.now() < end; ) history.look()
+    game.put('a.js', '2')
+    assert.ok(history.keep(1).changes.some(c => c.path === 'a.js'))
+  } finally {
+    const over = once(busy, 'exit')
+    busy.kill()
+    await over
+  }
+})
+
 test('the script comes before the first one of the page', () => {
   const first = (html, before) => assert.ok(inject(html, 'X').startsWith(`${before}<script>X</script>`), html)
   first('<!doctype html><html><head><script src=a.js></script>', '<!doctype html><html><head>')
@@ -190,7 +259,8 @@ test('a project is served by its own command, wherever its page is', async t => 
     'tools/serve.js': `
       require('node:fs').readFileSync('ready')
       const server = require('node:http').createServer((q, r) => {
-        if (q.url === '/old') return r.writeHead(302, { location: 'http://' + q.headers.host + '/walk/' }).end()
+        if (q.url === '/old') return r.writeHead(302, { location: 'http://' + q.headers.host + '/walk/', 'content-type': 'text/html' }).end('<p>')
+        if (q.url === '/from') return r.end(String(q.headers.origin))
         const page = q.url === '/walk/'
         r.writeHead(200, { 'content-type': page ? 'text/html' : 'text/javascript', 'x-host': q.headers.host })
         r.end(page ? '<head></head>' : ${JSON.stringify(served)})
@@ -214,6 +284,14 @@ test('a project is served by its own command, wherever its page is', async t => 
     assert.equal((await text(game.url))[1], '<head></head>')
     const moved = await fetch(new URL('/old', game.url), { redirect: 'manual' })
     assert.equal(moved.headers.get('location'), '/walk/', 'the page stays with the relay')
+    assert.deepEqual(
+      await page(new URL('/old', game.url)),
+      [302, '<p>'],
+      'the script waits for the real page',
+    )
+    const from = async origin => (await text(new URL('/from', game.url), { origin }))[1]
+    assert.equal(await from('https://example.com'), 'https://example.com')
+    assert.match(await from(new URL(game.url).origin), /^http:\/\/localhost:\d+$/)
     assert.equal(
       await game.source(new URL('/world.ts:1:1', game.url).href),
       'walk/world.ts:2',
@@ -229,6 +307,67 @@ test('a project is served by its own command, wherever its page is', async t => 
   } finally {
     await game.close()
   }
+})
+
+test('the game’s own server ends with the editor, whatever ends that', { timeout: 20_000 }, async t => {
+  const { root } = folder(t, {
+    'package.json': '{"scripts":{"dev":"node serve.js"}}',
+    // It names no address, so that the editor still waits for one.
+    'serve.js': "console.log('ready ' + process.pid); setInterval(() => {}, 1000)",
+  })
+  const runs = pid => {
+    try {
+      return process.kill(pid, 0)
+    } catch {
+      return false
+    }
+  }
+  await Promise.all(
+    ['SIGINT', 'SIGHUP'].map(async signal => {
+      const cache = folder(t).root
+      const editor = spawn(
+        process.execPath,
+        [join(import.meta.dirname, '../src/cli.ts'), root, '--no-open', '--port', '5871'],
+        { env: { ...process.env, XDG_CACHE_HOME: cache } },
+      )
+      let said = ''
+      for await (const d of editor.stdout) if (/ready \d+/.test((said += d))) break
+      const [, pid] = /ready (\d+)/.exec(said)
+      assert.ok(runs(Number(pid)))
+      const ended = once(editor, 'exit')
+      editor.kill(signal)
+      await ended
+      for (let i = 0; i < 100 && runs(Number(pid)); i++) await new Promise(done => setTimeout(done, 20))
+      assert.ok(!runs(Number(pid)), signal)
+    }),
+  )
+})
+
+test('only the page that the terminal has named speaks for the creator, and only the last one', async t => {
+  const heard = []
+  const state = { project: 'game', game: 'http://127.0.0.1:9/', wishes: [], load: 0 }
+  const served = await servePage(
+    0,
+    () => state,
+    async action => void heard.push(action),
+  )
+  t.after(() => served.close())
+  const post = headers =>
+    fetch(new URL('/act', served.url), { method: 'POST', headers, body: '{"do":"stop"}' })
+  assert.equal((await fetch(served.origin)).status, 403)
+  assert.equal((await post({})).status, 403)
+  const key = new URL(served.url).searchParams.get('key')
+  assert.match(await (await fetch(served.url)).text(), /<body>/)
+  assert.equal((await post({ 'x-key': key })).status, 200)
+  assert.deepEqual(heard, [{ do: 'stop' }])
+  const listen = async () => (await fetch(`${served.origin}/state?key=${key}`)).body
+  const first = await listen()
+  const second = await listen()
+  assert.match(Buffer.concat(await Array.fromAsync(first)).toString(), /event: over/)
+  served.show({ ...state, load: 7 })
+  let text = ''
+  for await (const d of second) if (/"load":7/.test((text += Buffer.from(d)))) break
+  assert.doesNotMatch(text, /over/)
 })
 
 test('a command that does not get there says why', async t => {
@@ -337,12 +476,13 @@ test('files that cannot be read are found before the game is loaded', async t =>
   const { root } = folder(t, {
     'a.ts': 'const a: number = 1',
     'b.js': 'let = = 2',
+    'e.js': 'export const e = <mesh scale={2} />',
     'c.json': '{',
     'd.glb': 'no model',
   })
   const wrong = await unreadable(
     root,
-    ['a.ts', 'b.js', 'c.json', 'd.glb'].map(path => ({ path, kind: 'changed' })),
+    ['a.ts', 'b.js', 'c.json', 'd.glb', 'e.js'].map(path => ({ path, kind: 'changed' })),
   )
   assert.deepEqual(
     wrong.map(w => w.split(':')[0]),

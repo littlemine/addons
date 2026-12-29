@@ -2,7 +2,7 @@
 // ones far away. From elsewhere, their last picture has holes. Such a game gets to choose again for the free camera, in
 // one more frame of its own in which hardly any time passes. Nothing is drawn in it. The first look around tries whether
 // a game chooses. One that counts frames goes on by a frame then, and by no more.
-import type { Mesh, Object3D } from 'three/webgpu'
+import type { Mesh, Object3D, PerspectiveCamera } from 'three/webgpu'
 import type { FreeCamera } from './camera.ts'
 import type { Stage } from './stage.ts'
 import type { Time } from './time.ts'
@@ -41,7 +41,7 @@ export class Sight {
     }
   }
 
-  /** Looks the other way and compares. */
+  /** Looks the other way, and then from far away, and compares. */
   private asks(free: FreeCamera): boolean {
     const { scene } = free.view
     const stood = placesOf(scene)
@@ -50,12 +50,18 @@ export class Sight {
     const moved = stands.length !== stood.length || stands.some((v, i) => !(Math.abs(v - stood[i]!) < STILL))
     const here = chosenOf(scene)
     if (moved || !this.stage.main()) return false
-    const { turned } = free
-    const was = turned.clone()
-    free.turn(free.at.clone(), Math.PI, 0)
-    this.frame(free)
-    turned.copy(was)
-    const chooses = chosenOf(scene) !== here
+    const { at, turned } = free
+    const [place, looks] = [at.clone(), turned.clone()]
+    const { far = 0 } = free.view.camera as PerspectiveCamera
+    free.turn(at.clone(), Math.PI, 0)
+    let chooses = false
+    for (const away of [0, Number.isFinite(far) ? 2 * far : 1e4]) {
+      at.x += away
+      this.frame(free)
+      chooses ||= chosenOf(scene) !== here
+    }
+    at.copy(place)
+    turned.copy(looks)
     // Whatever else it has turned to the camera turns back.
     this.frame(undefined)
     return chooses

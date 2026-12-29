@@ -94,8 +94,7 @@ export async function edit({ target, command, log, port = 5270, setup, agent, ho
       port: port + 1,
       editor: () => editor,
       script() {
-        const start = { editor, tape: desk?.tape }
-        if (desk) desk.tape = undefined
+        const start = { editor, tape: desk?.tapeForPage() }
         const given = JSON.stringify(start).replace(/</g, '\\u003c')
         return `window.__threertEditor=${given};${probe} //# sourceURL=threert-editor.js`
       },
@@ -123,7 +122,7 @@ export async function edit({ target, command, log, port = 5270, setup, agent, ho
       a => own.act(a),
     )
     ends.push(() => served.close())
-    editor = served.url
+    editor = served.origin
     show = s => served.show(s)
     return { url: served.url, game: game.url, desk: own, close }
   }

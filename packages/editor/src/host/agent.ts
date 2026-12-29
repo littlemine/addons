@@ -112,11 +112,11 @@ export class Claude implements Agent {
     // Files that decide what runs on this computer when the game is served or built.
     args.push(
       '--disallowedTools',
-      'Edit(/package.json)',
-      'Edit(/vite.config.*)',
-      'Edit(/node_modules/**)',
-      'Edit(/.*)',
-      'Edit(/.*/**)',
+      'Edit(**/package.json)',
+      'Edit(**/*.config.*)',
+      'Edit(**/node_modules/**)',
+      'Edit(**/.*)',
+      'Edit(**/.*/**)',
     )
     if (runs.length) args.push('--allowedTools', ...runs, ...guides, '--add-dir', work)
     if (model) args.push('--model', model)

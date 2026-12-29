@@ -113,6 +113,7 @@ function write(e: Event): Heard {
   }
   if (e.type === 'pointerlockchange')
     out.value = document.pointerLockElement ? placeOf(document.pointerLockElement) : ''
+  if (e.type === 'visibilitychange') out.value = document.visibilityState
   return out
 }
 
@@ -140,6 +141,8 @@ export class Input {
   private own = false
   /** On a tape: the element that the game had locked the pointer to. */
   private lockedOnTape?: Element | null
+  /** On a tape: whether the page was in sight. */
+  private sightOnTape?: string
   private view = ''
   private readonly lock = Element.prototype.requestPointerLock
   /** What the browser says, whatever the game is told. */
@@ -152,6 +155,7 @@ export class Input {
     for (const type of TYPES)
       window.addEventListener(type, e => this.see(e), { capture: true, passive: false })
     this.watchPointers()
+    this.watchPage()
   }
 
   private size() {
@@ -195,6 +199,33 @@ export class Input {
         return input.lockedOnTape === undefined ? element.get!.call(this) : input.lockedOnTape
       },
     })
+  }
+
+  /** A tape tells whether the page was in sight. And a browser fills the screen only for a real hand. */
+  private watchPage() {
+    const input = this
+    const real = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')!
+    const state = (page: Document): string => input.sightOnTape ?? real.get!.call(page)
+    Object.defineProperties(Document.prototype, {
+      visibilityState: {
+        ...real,
+        get() {
+          return state(this)
+        },
+      },
+      hidden: {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return state(this) === 'hidden'
+        },
+      },
+    })
+    const { requestFullscreen: fill } = Element.prototype
+    if (fill)
+      Element.prototype.requestFullscreen = function (...args) {
+        return input.held ? Promise.resolve() : fill.apply(this, args)
+      }
   }
 
   private see(e: Event) {
@@ -358,7 +389,7 @@ export class Input {
     for (const { el, id } of this.captured) if (el.hasPointerCapture?.(id)) el.releasePointerCapture(id)
     this.captured.clear()
     this.locked = document.pointerLockElement
-    this.lockedOnTape = undefined
+    this.lockedOnTape = this.sightOnTape = undefined
     if (document.pointerLockElement) document.exitPointerLock()
   }
 
@@ -427,7 +458,8 @@ export class Input {
     if (!target) return
     if (type === 'pointerlockchange') this.lockedOnTape = value ? (at(value) as Element) : null
     else if (this.lockedOnTape === undefined) this.lockedOnTape = null
-    if (value !== undefined && type !== 'pointerlockchange') {
+    if (type === 'visibilitychange') this.sightOnTape = value
+    else if (value !== undefined && type !== 'pointerlockchange') {
       const el = target as HTMLInputElement
       if (el.type === 'checkbox' || el.type === 'radio') el.checked = value === 'true'
       else el.value = value

@@ -30,7 +30,7 @@ export function over(x: number, y: number, game: Element | undefined): string | 
   // Most of them let the pointer through to the game.
   const solid = new CSSStyleSheet()
   solid.replaceSync('* { pointer-events: auto !important }')
-  const sheets = document.adoptedStyleSheets
+  const sheets = [...document.adoptedStyleSheets]
   document.adoptedStyleSheets = [...sheets, solid]
   const all = document.elementsFromPoint(x, y)
   document.adoptedStyleSheets = sheets

@@ -83,7 +83,6 @@ function settingsOf(r: Renderer): () => void {
   const values = names.map(k => [k, own[k]] as const)
   return () => {
     for (const [k, v] of values) if (own[k] !== v) own[k] = v
-    r.setRenderTarget(target, face, level)
     r.setMRT?.(mrt ?? null)
     // The window may have another size by now.
     const { x, y } = r.getSize(new Vector2()).divide(size)
@@ -92,25 +91,27 @@ function settingsOf(r: Renderer): () => void {
     r.setScissor(scissor.clone().multiply(by))
     r.setScissorTest(test)
     r.setClearColor(color, alpha)
+    // Last, as it brings its own viewport with it, and what is set above is the canvas's.
+    r.setRenderTarget(target, face, level)
   }
 }
 
-/** Steps over the whole picture often share one material and give it other values each time. */
-function valuesOf(scene: Object3D): (() => () => void) | undefined {
-  const mesh = (
-    (scene as Mesh).isMesh ? scene : scene.children.length === 1 ? scene.children[0] : undefined
-  ) as Mesh
-  const uniforms = (mesh?.material as unknown as { uniforms?: Record<string, { value: Inner }> })?.uniforms
-  if (!uniforms) return
-  const kept = Object.values(uniforms).map(u => [
-    u,
-    u?.value?.isTexture ? u.value : (u?.value?.clone?.() ?? u?.value),
-  ])
+/** Steps over the whole picture often share one mesh and give it another material each time, or one material and give it
+ *  other values. Others draw the world in one material for all. Returns what puts that there again. */
+function valuesOf(scene: Object3D): () => () => void {
+  const mesh = ((scene as Mesh).isMesh ? scene : scene.children[0]) as Mesh & Record<string, Inner>
+  const alone = mesh?.isMesh && (mesh === scene || scene.children.length === 1)
+  const kept: [on: Record<string, Inner>, key: string, value: Inner][] = []
+  if ((scene as Scene).isScene)
+    kept.push([scene as Inner, 'overrideMaterial', (scene as Scene).overrideMaterial])
+  if (alone) kept.push([mesh, 'material', mesh.material])
+  for (const u of Object.values((alone && (mesh.material as Inner)?.uniforms) || {}) as { value: Inner }[])
+    if (u) kept.push([u, 'value', u.value?.isTexture ? u.value : (u.value?.clone?.() ?? u.value)])
   return () => {
-    const now = kept.map(([u]) => u?.value)
-    for (const [u, v] of kept) if (u) u.value = v
+    const now = kept.map(([on, key]) => on[key])
+    for (const [on, key, value] of kept) on[key] = value
     return () => {
-      for (const [i, [u]] of kept.entries()) if (u) u.value = now[i]
+      for (const [i, [on, key]] of kept.entries()) on[key] = now[i]
     }
   }
 }
@@ -211,7 +212,7 @@ export class Stage {
       const settings = settingsOf(r)
       const put = () => {
         settings()
-        return values?.()
+        return values()
       }
       if (this.still)
         return void this.next.push({ renderer: r, shown: !r.getRenderTarget(), run: again, put })
@@ -282,6 +283,12 @@ export class Stage {
     }
     this.next = []
     this.nextViews = []
+    // A game that has built itself anew has left its old canvas behind.
+    const there = ({ renderer }: { renderer: Renderer }) => renderer.domElement.isConnected
+    if (this.renderers.length > 1 && this.views.some(there)) {
+      this.calls = this.calls.filter(there)
+      this.views = this.views.filter(there)
+    }
   }
 
   /** The view that shows the world: not a lamp's, not a mirror's and not a small map's. */
@@ -308,7 +315,8 @@ export class Stage {
     for (const v of this.views) {
       if (lamps.has(v.camera) || v.target?.isCubeRenderTarget || v.camera.parent?.type === 'CubeCamera')
         continue
-      if (!best || score(v) > score(best)) best = v
+      // Of equals the last one: what a mirror or a portal shows is drawn before the world that it is in.
+      if (!best || score(v) >= score(best)) best = v
     }
     return best
   }

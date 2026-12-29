@@ -21,7 +21,7 @@ Give it the folder in which you would run `npm run dev`, or the page of a game t
 | Point | Click things, places or the texts on the screen. Each click is a numbered mark that you can talk about: "make 1 as tall as 2". |
 | Say it | Type and press Enter. You can change what is there, how it moves and sounds, particles, physics, light, rules, controls and texts, or just ask a question. Escape gives the keys back to the flying camera. |
 | Answer | The agent may ask where something should go. Fly or play there, click and send. |
-| Not right yet | **Go on with this** under the last wish. It stays one change. |
+| Not right yet | **Go on with this** under the last wish. It stays one change. If you stop that, you are back at what was finished before. |
 | Take it back | **Undo** under a wish. **Bring back** does it again. |
 | Start over | **Restart** loads the game from its beginning. |
 
@@ -49,19 +49,21 @@ The agent changes code by itself. For shapes that are hard to make in code you c
 ## What it can and can't do
 
 - **WebGPU and WebGL.** It works with `WebGPURenderer` from r176 on, when it began to tell browser tools about itself, and with `WebGLRenderer`. The game may load Three.js from a package, a bundle or a CDN.
-- **Back to the moment.** After a change the game starts again and is played to the same moment from what was recorded: input, time, random numbers and storage. If the change makes the game go another way, you get the moment that it leads to, and the editor says so. Gamepads, workers, servers and IndexedDB are not recorded, and after 200,000 frames, timers and events, which is the better part of an hour, the recording ends.
-- **The pause** does not stop workers and servers.
+- **Back to the moment.** After a change the game starts again and is played to the same moment from what was recorded: input, time, random numbers and storage. If the change makes the game go another way, you get the moment that it leads to, and the editor says so. Gamepads, workers, servers and IndexedDB are not recorded. The recording ends after 500,000 frames, timers and events: that is some 45 minutes with the mouse in motion on a screen of 60 Hz, and half of that at 120 Hz.
+- **The pause** does not stop workers and servers. With `WebGLRenderer`, effects that the game puts together from several passes can look different in it: those that need the camera's place follow the game's camera, and a simulation on the graphics card may run on.
 - **Games that draw only what their camera sees** get one more frame of their own while you look around, with time all but standing still. Those that load the world piece by piece show only what is there already.
 - **What the agent can't see.** It gets pictures of the game before and after its change, and it reads the code. It can't play. Whether a jump feels right is yours to say.
-- **Servers.** Vite reloads nothing while the agent works. Other dev servers may load the game again in the middle of a change. Games that need `SharedArrayBuffer` and pages over https don't work.
+- **Servers.** Vite reloads nothing while the agent works. Other dev servers may load the game again in the middle of a change. If the page is out of sight, the changed game waits until you look. Games that need `SharedArrayBuffer` and pages over https don't work.
 
 ## Trust
 
 Open only projects that you would run with `npm run dev`, because that is what happens. The project's TypeScript is run as well, if it has one.
 
-Your agent gets what you say, pictures of the game and the project's files, and sends them to its provider as it always does. Claude can read files, change those of the project except its packages, configuration and hidden files, and run the programs in your setup. Codex works in its own sandbox: it can run commands there, and write only to the project and a temporary folder. While the agent works, whatever changes in the project counts as its work.
+Your agent gets what you say, pictures of the game and the project's files, and sends them to its provider as it always does. Claude can read files, change those of the project, and run the programs in your setup. It can't write to `package.json`, `*.config.*`, `node_modules` and hidden files. Codex works in its own sandbox: it can run commands there, and write only to the project and a temporary folder. While the agent works, whatever changes in the project counts as its work. A file that the project writes by itself can therefore stand in the way of **Undo**, unless git ignores it.
 
-The editor remembers its wishes and copies of changed files in `~/.cache/threert-editor`, or where `XDG_CACHE_HOME` says. Delete that folder to forget them.
+The address that the editor opens has a key in it. Whoever has it can speak to your agent. Only one window at a time shows the editor.
+
+The editor keeps its wishes and a copy of the project's files in `~/.cache/threert-editor`, or where `XDG_CACHE_HOME` says. On most disks the copy takes hardly any room. Delete that folder to forget them.
 
 ## How it is built
 

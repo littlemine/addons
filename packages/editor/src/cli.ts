@@ -31,6 +31,15 @@ const { values, positionals } = parseArgs({
   },
 })
 
+let running: Awaited<ReturnType<typeof edit>> | undefined
+let ending = false
+/** The second time, or while the game is still being started, at once. */
+const end = () => {
+  if (ending || !running) process.exit(1)
+  ending = true
+  void running.close().finally(() => process.exit(0))
+}
+
 if (values.help) console.log(HELP)
 else
   try {
@@ -42,7 +51,9 @@ else
     const port = values.port === undefined ? undefined : Number(values.port)
     if (port !== undefined && !(port > 0 && port < 65535)) throw Error('--port is a number below 65535.')
     const log = (line: string) => console.log(`  ${line.trimEnd()}`)
-    const running = await edit({
+    // The last one comes when the terminal is closed.
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, end)
+    running = await edit({
       target,
       command: values.command,
       log,
@@ -53,9 +64,6 @@ else
       `\n  The editor is at ${running.url}\n  Pause the game with the \` key or the button. Ctrl+C ends the editor.\n`,
     )
     if (!values['no-open']) open(running.url)
-    const end = () => void running.close().finally(() => process.exit(0))
-    process.once('SIGINT', end)
-    process.once('SIGTERM', end)
   } catch (e) {
     console.error((e as Error).message)
     process.exitCode = 1

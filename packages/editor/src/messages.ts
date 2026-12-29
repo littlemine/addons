@@ -45,7 +45,7 @@ export interface Pin {
 export interface Moment {
   /** Seconds of play so far. */
   seconds: number
-  camera?: { at: Triple; ahead: Triple; angle?: number }
+  camera?: { at: Triple; ahead: Triple; right: Triple; angle?: number }
   /** Whether the creator looks from somewhere else than the game does. */
   roamed: boolean
   scene: string
@@ -66,6 +66,8 @@ export interface Heard {
 }
 /** Everything that is needed to play the same minutes again. */
 export interface Tape {
+  /** The address that it began at, on the game's own site. */
+  page: string
   seed: number
   epoch: number
   store: [local: Record<string, string>, session: Record<string, string>]

@@ -247,6 +247,8 @@ export class FreeCamera {
       was: m.clone(),
     }))
     const stood = [camera.position.clone(), camera.quaternion.clone(), camera.scale.clone()] as const
+    // One way to look has many triples of angles, and a game that counts with them needs its own again.
+    const { _x, _y, _z } = camera.rotation as Inner
     const world = this.matrix
     const way = this.at.clone().sub(new Vector3().setFromMatrixPosition(this.world))
     const others = [...new Set([...camera.children, ...this.skies])].map(o => {
@@ -292,6 +294,7 @@ export class FreeCamera {
       ;(camera as PerspectiveCamera).near = near
       camera.position.copy(stood[0])
       camera.quaternion.copy(stood[1])
+      Object.assign(camera.rotation, { _x, _y, _z })
       camera.scale.copy(stood[2])
       for (const { m, was } of kept) m.copy(was)
       camera.matrixAutoUpdate = matrixAutoUpdate

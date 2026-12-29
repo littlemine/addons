@@ -44,7 +44,9 @@ export async function bundle(entry: 'page/index.ts' | 'ui/app.ts', models = fals
 export const quoted = (script: string) => script.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
 
 export interface Page {
+  /** With the key in it. Other users of the computer can reach this address, too. */
   url: string
+  origin: string
   show(state: State): void
   close(): Promise<void>
 }
@@ -57,7 +59,8 @@ export async function servePage(
   const key = randomBytes(24).toString('base64url')
   const script = await bundle('ui/app.ts')
   const style = readFileSync(join(HERE, 'ui/style.css'), 'utf8')
-  const listeners = new Set<ServerResponse>()
+  /** The page that is open. There is one game, and one moment that it is held at. */
+  let listener: ServerResponse | undefined
   const html = () => `<!doctype html>
 <html lang="en">
 <head>
@@ -78,6 +81,8 @@ export async function servePage(
     // A name that leads here from elsewhere is not this page's.
     if (!/^127\.0\.0\.1:\d+$/.test(request.headers.host ?? ''))
       return void response.writeHead(403).end('Open it by its number, 127.0.0.1.')
+    if ((request.headers['x-key'] ?? url.searchParams.get('key')) !== key)
+      return void response.writeHead(403).end('Open the address that the editor has named in the terminal.')
     if (url.pathname === '/' && request.method === 'GET') {
       response.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
@@ -87,13 +92,14 @@ export async function servePage(
       response.end(html())
       return
     }
-    if ((request.headers['x-key'] ?? url.searchParams.get('key')) !== key)
-      return void response.writeHead(403).end()
     if (url.pathname === '/state') {
       response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
       response.write(`data: ${JSON.stringify(state())}\n\n`)
-      listeners.add(response)
-      response.on('close', () => listeners.delete(response))
+      listener?.end('event: over\ndata: there\n\n')
+      listener = response
+      response.on('close', () => {
+        if (listener === response) listener = undefined
+      })
       return
     }
     if (url.pathname !== '/act' || request.method !== 'POST') return void response.writeHead(404).end()
@@ -105,13 +111,11 @@ export async function servePage(
       response.end(JSON.stringify({ problem: (e as Error).message }))
     }
   })
-  const at = await listen(server, port)
+  const origin = `http://127.0.0.1:${await listen(server, port)}`
   return {
-    url: `http://127.0.0.1:${at}`,
-    show(next) {
-      const line = `data: ${JSON.stringify(next)}\n\n`
-      for (const l of listeners) l.write(line)
-    },
+    url: `${origin}/?key=${key}`,
+    origin,
+    show: next => void listener?.write(`data: ${JSON.stringify(next)}\n\n`),
     close: () => shut(server),
   }
 }

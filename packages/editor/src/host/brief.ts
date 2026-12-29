@@ -1,5 +1,5 @@
 // What the coding agent is told: how to work, and what the creator said and showed.
-import { type Moment, NEAR, type Pin, type Thing } from '../messages.ts'
+import { type Moment, NEAR, type Pin, type Thing, type Wish } from '../messages.ts'
 import type { Program } from './setup.ts'
 
 /** What it hands back after each turn. */
@@ -61,9 +61,15 @@ export function instructions(programs: Program[], work: string): string {
   return `${WORK}
 
 # Programs
-You may run these with Bash, one plain command at a time, and nothing else:
+You may run these from the shell, one plain command at a time:
 ${list.join('\n')}
-Use one when the creator wants a model made or changed in a way that code can't do well. Work on files in ${work}, and copy only what the game needs into the project, beside its other models. The shape of a thing that the game builds in code is there as a GLB file when the creator has clicked it, without what its shaders do. When such a thing becomes a model file, load it where the game made the thing, and keep its place, size, name, animation and what the player bumps into.`
+Use one when the creator wants a model made or changed in a way that code can't do well. Work on files in ${work}, and let only what the game needs be written into the project, beside its other models. The shape of a thing that the game builds in code is there as a GLB file when the creator has clicked it, without what its shaders do. When such a thing becomes a model file, load it where the game made the thing, and keep its place, size, name, animation and what the player bumps into.`
+}
+
+/** For an agent that has not heard of a wish that goes on now. */
+export function past({ said, changes }: Wish): string {
+  const talk = said.map(({ by, text }) => `${by === 'agent' ? 'You' : 'The creator'}: ${text}`)
+  return `This goes on with a change that you made earlier, in ${changes.map(c => c.path).join(', ') || 'no file'}. What was said then:\n${talk.join('\n')}\nThat is over. Now:`
 }
 
 const numbers = (v?: number[]) => v?.map(n => Math.round(n * 100) / 100).join(', ')
@@ -109,10 +115,12 @@ export function told(
   const out: string[] = [...news]
   if (moment) {
     const { camera, seconds, roamed, scene, words } = moment
+    // Else it reads like the point (0, 0, -1).
+    const way = (v: number[]) => `(${numbers(v)})`
     out.push(`The game is paused after ${seconds} seconds of play.`)
     if (camera)
       out.push(
-        `${roamed ? 'The creator has flown to another view. They look' : 'The view is the game’s own. It looks'} from (${numbers(camera.at)}) towards (${numbers(camera.ahead)})${camera.angle ? `, with a field of view of ${camera.angle} degrees` : ''}.`,
+        `${roamed ? 'The creator has flown to another view. They look' : 'The view is the game’s own. It looks'} from the point ${way(camera.at)}. Ahead is the direction ${way(camera.ahead)}, and to their right is ${way(camera.right)}${camera.angle ? `. The field of view is ${camera.angle} degrees` : ''}.`,
       )
     out.push(`In the scene: ${scene}.`)
     if (words) out.push(`Words on the page: ${words}`)

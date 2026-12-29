@@ -78,6 +78,28 @@ test('a held game stands still and goes on without a leap', () => {
   assert.ok(seen.length > count)
 })
 
+test('a game that never looks at a clock goes on at once, too', () => {
+  const b = browser()
+  const time = new Time(b.host)
+  const steps = []
+  let last
+  const loop = at => {
+    steps.push(at - (last ?? at))
+    last = at
+    time.requestFrame(loop)
+  }
+  time.requestFrame(loop)
+  b.pass(2000)
+  time.hold()
+  assert.ok(Math.abs(time.now() - 2000) < 40, `it was played for ${time.now()} ms`)
+  b.pass(5000)
+  const played = steps.length
+  time.go()
+  b.pass(100)
+  const after = steps.slice(played)
+  assert.ok(after.length > 4 && after.slice(1, -1).every(dt => dt > 10 && dt < 40), after.join(' '))
+})
+
 test('one more frame of a held game moves nothing and is on the tape', () => {
   const b = browser()
   const time = new Time(b.host)
@@ -167,6 +189,29 @@ test('a tape says when what was clicked is not there any more', async () => {
     },
   )
   assert.deepEqual([done, through, missed], [['#here'], 4, 1])
+})
+
+test('a game that waits for its first click gets it', async () => {
+  const done = []
+  let clock = 0
+  const nothing = async () => {}
+  const { through } = await playBack(
+    {
+      steps: [
+        [3, 0, []],
+        [2, 10, [], { type: 'click', kind: 'MouseEvent', on: '#start', init: {} }],
+        [0, 20, []],
+      ],
+      signs: [],
+    },
+    {
+      repeat: step => done.push(step[0]),
+      ready: ([kind]) => kind === 2 || done.length > 0,
+      ...{ begun: () => false, signs: () => [0, 0], left: () => 0, life: () => 0, now: () => (clock += 50) },
+      ...{ poll() {}, draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
+    },
+  )
+  assert.deepEqual([done, through], [[2, 0], 3])
 })
 
 test('nothing rings where no timer is set', () => {

@@ -25,7 +25,9 @@ declare global {
 }
 
 /** A tape of more steps than this is not kept: it would take longer to play than to get there by hand. */
-const MOST_STEPS = 200_000
+const MOST_STEPS = 500_000
+/** To see who asks for a random number takes a few millionths of a second. So many times in a frame, that is little. */
+const CLOSELY = 1000
 /** The wide side of a picture for the agent, and the side of a piece around a click. */
 const WIDE = 1024
 const PIECE = 480
@@ -49,6 +51,7 @@ function take({ editor, tape }: Start) {
     error: console.error.bind(console),
   }
   const tell = (m: FromGame) => window.parent.postMessage(m, editor)
+  const page = location.pathname + location.search + location.hash
 
   const stage = new Stage()
 
@@ -68,9 +71,12 @@ function take({ editor, tape }: Start) {
   let chances = 0
   performance.now = () => time.now()
   window.Date = dateOf(Date, () => time.epoch + time.now())
-  // Drawing makes names for textures and the like. Those are none of the game's numbers.
+  // What three.js draws and names with them are none of the game's numbers. With one object more in the game, all that is
+  // placed by chance after it would stand somewhere else.
+  let closely = 0
   Math.random = () => {
-    if (time.idle || stage.drawing) return real.random()
+    if (time.idle || stage.drawing || (closely < CLOSELY && isName())) return real.random()
+    if (time.framing) closely++
     chances++
     return chance()
   }
@@ -110,6 +116,7 @@ function take({ editor, tape }: Start) {
   const signs: Tape['signs'] = []
   time.before = () => {
     stage.settle()
+    closely = 0
     const [, objects = 0, drawn = 0] = signs.at(-1) ?? []
     if (made.count !== objects || chances !== drawn) signs.push([time.steps.length, made.count, chances])
     if (time.steps.length > MOST_STEPS) time.recording = false
@@ -164,6 +171,8 @@ function take({ editor, tape }: Start) {
 
   function hold() {
     if (time.held) return
+    // The editor could not be seen behind it.
+    if (document.fullscreenElement) void document.exitFullscreen()
     stage.settle()
     time.hold()
     input.hold()
@@ -181,6 +190,8 @@ function take({ editor, tape }: Start) {
     home()
     await input.relock()
     going = false
+    // A key may have flown on meanwhile.
+    home()
     pins.clear()
     marks()
     show(false)
@@ -309,12 +320,14 @@ function take({ editor, tape }: Start) {
     const camera = stage.free ?? undefined
     const at = new Vector3()
     const ahead = new Vector3(0, 0, -1)
+    const right = new Vector3(1, 0, 0)
     if (camera) {
       at.copy(camera.at)
       ahead.copy(camera.axis(0, 0, -1))
+      right.copy(camera.axis(1, 0, 0))
     } else if (view) {
       at.setFromMatrixPosition(view.camera.matrixWorld as never)
-      ahead.transformDirection(view.camera.matrixWorld as never)
+      for (const v of [ahead, right]) v.transformDirection(view.camera.matrixWorld as never)
     }
     const kinds = new Map<string, number>()
     view?.scene.traverse(o => void kinds.set(o.type, (kinds.get(o.type) ?? 0) + 1))
@@ -324,6 +337,7 @@ function take({ editor, tape }: Start) {
       camera: view && {
         at: triple(at),
         ahead: triple(ahead),
+        right: triple(right),
         angle: Math.round((view.camera as { fov?: number }).fov ?? 0) || undefined,
       },
       roamed,
@@ -336,6 +350,7 @@ function take({ editor, tape }: Start) {
     if (!time.recording) return
     const { free } = stage
     return {
+      page,
       seed,
       epoch: time.epoch,
       store,
@@ -450,19 +465,23 @@ function take({ editor, tape }: Start) {
       repeat: step => time.repeat(step, (event, at) => input.hear(event, at)),
       ready: ([kind, when, , event]) =>
         kind === 0 ? time.waiting : kind === 1 ? time.rings(when) : !!at(event!.on),
-      begun: () => time.waiting || time.rings(),
+      begun: () => document.readyState === 'complete',
       signs: () => [made.count, chances],
       left: () => time.left,
       poll: by => time.poll(by),
       life: () => life + document.readyState.length,
       draw: on => (stage.skip = !on),
-      progress: part => tell({ is: 'returning', part }),
+      progress: part => {
+        overtake()
+        tell({ is: 'returning', part })
+      },
       turn,
       sleep: ms => new Promise(done => real.after(done, ms)),
       frame: () => new Promise(done => real.frame(() => done())),
       now: real.now,
     })
     stage.skip = false
+    overtake()
     stores.real()
     stage.settle()
     time.end(through === tape.steps.length ? tape.end?.time : undefined)
@@ -490,4 +509,19 @@ function take({ editor, tape }: Start) {
     tell({ is: 'held' })
     tell({ is: 'back', off, missed })
   }
+}
+
+/** Whether three.js asks for a random number to name an object with. */
+function isName(): boolean {
+  const { stackTraceLimit } = Error
+  Error.stackTraceLimit = 3
+  const { stack } = new Error()
+  Error.stackTraceLimit = stackTraceLimit
+  return !!stack?.includes('generateUUID')
+}
+
+/** What fades and slides by a style sheet has its own clock, and on a tape it would lag behind the game. */
+function overtake() {
+  for (const a of document.getAnimations())
+    if (Number.isFinite(a.effect?.getComputedTiming().endTime)) a.finish()
 }

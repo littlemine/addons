@@ -84,6 +84,11 @@ export class Time {
     return this.held && !this.step
   }
 
+  /** Whether what the game does now belongs to a frame. */
+  get framing() {
+    return (this.given?.step ?? this.step)?.[0] === 0
+  }
+
   /** What the clock showed when it was looked at last. */
   get last() {
     return this.latest
@@ -143,6 +148,8 @@ export class Time {
   private open(step: Step) {
     this.before?.()
     this.step = step
+    // Many a game only goes by what it is told here, and never looks at a clock.
+    this.latest = Math.max(this.latest, step[1])
     if (this.recording) this.steps.push(step)
   }
 

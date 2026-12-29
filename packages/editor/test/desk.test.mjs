@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -266,6 +275,28 @@ test('a wish outlives the end of the editor', async t => {
   assert.equal(first.read(), 'let size = 1\n')
 })
 
+test('an agent that did not hear the beginning of a wish is told it', async t => {
+  const first = setup(t, [change('let size = 5\n', done('Bigger.'))])
+  await first.say('Bigger.')
+  await first.until('done')
+  const { desk, heard, say, until } = setup(
+    t,
+    [change('let size = 6\n', done('Bigger still.')), () => done('Yes.')],
+    undefined,
+    first,
+  )
+  await say('More.', { on: true })
+  await until('done')
+  assert.match(
+    heard[0],
+    /in game\.js\. [\s\S]*The creator: Bigger\.\nYou: Bigger\.\n[\s\S]*The creator says: More\./,
+  )
+  await say('Really?', { on: true })
+  await until('done')
+  assert.doesNotMatch(heard[1], /goes on with/)
+  assert.equal(desk.state.wishes.length, 1)
+})
+
 test('what the creator does after the end of the editor is not taken for the agent’s', async t => {
   const turn = change('let size = 5\n', { outcome: 'ask', say: 'Where?', wants: 'place', choices: [] })
   const first = setup(t, [turn])
@@ -275,6 +306,21 @@ test('what the creator does after the end of the editor is not taken for the age
   const { desk } = setup(t, [], undefined, first)
   assert.match(await desk.act({ do: 'undo', id: 1 }), /game\.js changed/)
   assert.equal(first.read(), 'let size = 5\nlet mine\n')
+})
+
+test('what somebody does days after the editor broke off is theirs', async t => {
+  const first = setup(t, [({ write }) => void write('let size = 5\n')])
+  await first.say('Bigger.')
+  await first.turned(1)
+  // As if this process had been killed two days ago, and the game had been worked on since.
+  const home = mkdtempSync(join(tmpdir(), 'editor-home-'))
+  cpSync(first.home, home, { recursive: true })
+  const then = new Date(Date.now() - 2 * 24 * 3600e3)
+  utimesSync(join(home, 'wishes.json'), then, then)
+  writeFileSync(join(first.root, 'boss.js'), 'let boss\n')
+  const { desk } = setup(t, [], undefined, { root: first.root, home })
+  assert.deepEqual(desk.state.wishes[0].changes, [])
+  assert.equal(desk.state.wishes[0].stage, 'stopped')
 })
 
 test('one game is open in one editor', async t => {
@@ -323,6 +369,80 @@ test('the creator goes on with a finished wish, and it is still one step back', 
   assert.equal(await say('More.', { on: true }), undefined)
   await until('failed').catch(() => {})
   assert.equal(desk.state.wishes.length, 3, 'nobody goes on with what is taken back')
+})
+
+test('what comes to nothing does not cost what was finished before', async t => {
+  const { desk, heard, say, until, turned, read } = setup(t, [
+    change('let size = 2\n', done('Bigger.')),
+    ({ write }) => void write('let size = = half\n'),
+    ({ write }) => {
+      write('let size = = again\n')
+      throw Error('You have hit your limit.')
+    },
+    () => done('Yes.'),
+  ])
+  await say('Bigger.')
+  await until('done')
+  await say('A bit more.', { on: true })
+  await turned(2)
+  await desk.act({ do: 'stop' })
+  const [wish] = desk.state.wishes
+  assert.deepEqual([wish.stage, wish.undone, read()], ['done', false, 'let size = 2\n'])
+  await say('And now?', { on: true })
+  await until('failed')
+  assert.match(heard[2], /dropped this: "A bit more\."/)
+  assert.equal(read(), 'let size = = again\n', 'they may go on where the agent broke off')
+  await desk.act({ do: 'undo', id: 1 })
+  assert.deepEqual([wish.stage, wish.undone, read()], ['done', false, 'let size = 2\n'])
+  await desk.act({ do: 'undo', id: 1 })
+  assert.deepEqual([wish.undone, read()], [true, 'let size = 1\n'])
+  await desk.act({ do: 'redo', id: 1 })
+  assert.equal(read(), 'let size = 2\n')
+})
+
+test('the agent hears that its question is dropped', async t => {
+  const { desk, heard, say, until } = setup(t, [
+    () => ({ outcome: 'ask', say: 'Where should the tree stand?', wants: 'place' }),
+    () => done('Darker.'),
+  ])
+  await say('Plant a tree.')
+  await until('asking')
+  await desk.act({ do: 'stop' })
+  assert.equal(desk.state.load, 0, 'nothing has changed, so nothing is loaded')
+  await say('Make the sky darker.')
+  await until('done')
+  assert.match(heard[1], /dropped this: "Plant a tree\."[\s\S]*The creator says: Make the sky darker\.$/)
+})
+
+test('what was changed along with a question is tried, too', async t => {
+  const { desk, heard, say, until } = setup(t, [
+    change('let size = = 2\n', { outcome: 'ask', say: 'Is that enough?', wants: 'choice', choices: ['Yes'] }),
+    () => done('It is twice as big.'),
+    change('let size = 2\n', done('It is twice as big.')),
+  ])
+  await say('Bigger.')
+  await until('asking')
+  await say('Yes')
+  assert.equal((await until('done')).open, undefined)
+  assert.match(heard[2], /game\.js:1: /)
+  assert.equal(desk.state.load, 1)
+})
+
+test('an old error that nobody had seen yet is laid to the agent only once', async t => {
+  const { heard, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', done('Bigger.')),
+      () => done('That was there before.'),
+      change('let size = 3\n', done('Bigger still.')),
+    ],
+    () => ({ errors: ['no such sound: 7'] }),
+  )
+  await say('Bigger.')
+  assert.deepEqual((await until('done')).open, ['no such sound: 7'])
+  await say('Bigger still.')
+  assert.equal((await until('done')).open, undefined)
+  assert.equal(heard.length, 3)
 })
 
 test('what a failed wish leaves broken is not how the game always was', async t => {

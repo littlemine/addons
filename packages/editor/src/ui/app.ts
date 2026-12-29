@@ -47,6 +47,8 @@ let roamed = false
 let folded = false
 let returning: number | undefined
 let notice = ''
+/** The agent has said something while the creator plays on. */
+let answered = false
 const pins = new Map<number, { pin: Pin; picture?: string }>()
 const opened = new Set<string>()
 /** What the creator says next goes on with the last wish. */
@@ -55,7 +57,13 @@ let on = false
 // ---- The page ----
 const allow =
   'autoplay; fullscreen; gamepad; pointer-lock; xr-spatial-tracking; accelerometer; gyroscope; clipboard-write'
-const frameOf = () => h('iframe', { src: state.game, allow, allowfullscreen: true, title: 'The game' })
+const origin = new URL(state.game).origin
+/** `page`: where the tape began, if the game has gone to another address of its own by itself. */
+const frameOf = (page = '') => {
+  const url = new URL(page, state.game)
+  const src = page && url.origin === origin ? url.href : state.game
+  return h('iframe', { src, allow, allowfullscreen: true, title: 'The game' })
+}
 let game = frameOf()
 const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
 svg.id = 'marks'
@@ -103,7 +111,6 @@ const cover = h('div', { id: 'cover', role: 'status' })
 document.body.append(game, svg, side, fold, cover, pill)
 
 // ---- To and from the game ----
-const origin = new URL(state.game).origin
 const post = (m: ToGame) => game.contentWindow?.postMessage(m, origin)
 function tell(what: 'hold' | 'go' | 'home') {
   if (what === 'go') {
@@ -126,9 +133,16 @@ const pack = (what: { models?: boolean; tape?: boolean } = {}) =>
     }
     post({ do: 'pack', ...what })
   })
-/** Marks go on counting for as long as it is the same wish. */
-const count = () => {
-  if (!pins.size) post({ do: 'unpin', next: freeMark(current(state) ?? (on ? goesOn(state) : undefined)) })
+/** Marks go on counting for as long as it is the same wish. While the game looks at a click, it must not be told anything
+ *  that it knows already. */
+let counted = 0
+const count = (anew = false) => {
+  const next = Math.max(
+    freeMark(current(state) ?? (on ? goesOn(state) : undefined)),
+    ...[...pins.keys()].map(n => n + 1),
+  )
+  if (anew || (!pins.size && next !== counted)) post({ do: 'unpin', next })
+  counted = next
 }
 
 addEventListener('message', e => {
@@ -142,9 +156,10 @@ addEventListener('message', e => {
   if (m.is === 'here') here(m.back)
   else if (m.is === 'held') {
     held = true
-    count()
+    answered = false
     // The keys fly. A click on something hands them to the words about it.
-    if (!words.value) game.focus()
+    if (words.value) words.focus({ preventScroll: true })
+    else game.focus()
   } else if (m.is === 'going') {
     held = roamed = false
     fresh = true
@@ -183,11 +198,15 @@ async function load(back = true) {
   clearTimeout(watching)
   if (back && fresh) kept = (await pack({ tape: true })) ?? kept
   if (!back) kept = undefined
+  // A game out of sight gets no frames.
+  while (document.hidden)
+    await new Promise(done => addEventListener('visibilitychange', done, { once: true }))
   if (mine !== turn) return
   fresh = !back
   lost = started = held = roamed = false
   errors = []
-  pins.clear()
+  // What the creator has marked meanwhile is for their next words.
+  if (!back) pins.clear()
   svg.replaceChildren()
   notice =
     back && kept && !kept.tape
@@ -200,10 +219,10 @@ async function load(back = true) {
   if (mine !== turn) return
   leaving = false
   const old = game
-  game = frameOf()
+  game = frameOf(kept?.tape?.page)
   watch()
   old.replaceWith(game)
-  game.focus()
+  if (!words.value) game.focus()
 }
 
 /** The script of a page that comes up at all has spoken before the page is complete. */
@@ -211,20 +230,25 @@ const watch = () =>
   game.addEventListener('load', () => {
     if (started) return
     returning = undefined
-    lost = true
+    // Without a game there is only the talk.
+    lost = held = true
+    notice = 'The page of the game did not come up. The terminal may say why.'
     wrong('The page of the game did not come up.')
     show()
   })
 
 function here(back: boolean) {
-  // Some games load themselves again for a new round.
+  // Some games load themselves again for a new round, and Vite does it for a package that is new to it.
   if (started) {
     held = roamed = false
-    fresh = true
-    pins.clear()
+    errors = []
+    if (returning !== undefined && !back)
+      notice = 'The game has loaded itself again. It starts from the beginning.'
   }
   started = true
+  count(true)
   if (back) return
+  fresh = true
   returning = undefined
   clearTimeout(watching)
   watching = setTimeout(() => void up(), WATCHED)
@@ -271,9 +295,15 @@ async function act(action: Action) {
   }
 }
 
-new EventSource(`/state?key=${window.__key}`).onmessage = e => {
+const host = new EventSource(`/state?key=${window.__key}`)
+host.addEventListener('over', () => {
+  host.close()
+  document.body.replaceChildren(h('p', { id: 'over' }, 'The editor is open in another window now.'))
+})
+host.onmessage = e => {
   const before = state
   state = JSON.parse(e.data) as State
+  if (current(before) && !current(state) && !held) answered = true
   if (!goesOn(state)) on = false
   if (current(state)?.stage === 'asking' && current(before)?.stage !== 'asking') folded = false
   if (state.load !== before.load) void load()
@@ -286,8 +316,11 @@ new EventSource(`/state?key=${window.__key}`).onmessage = e => {
 let sending = false
 /** The game is about to write down what is in it, or on its way. It can't do two things at once. */
 const busy = () => sending || leaving || returning !== undefined
-async function say(text = words.value) {
+/** `choice`: an answer that the agent has offered. What the creator is writing meanwhile stays. */
+async function say(choice?: string) {
   const wish = current(state)
+  const written = words.value
+  const text = choice ?? written
   if (busy() || (wish && wish.stage !== 'asking') || (!text.trim() && !pins.size)) return
   sending = true
   reading = false
@@ -298,9 +331,13 @@ async function say(text = words.value) {
   if (
     await act({ do: 'say', text: text.trim() || 'Here.', pins: all.map(a => a.pin), pictures, pack: p, on })
   ) {
-    words.value = ''
+    if (choice === undefined && words.value.startsWith(written))
+      words.value = words.value.slice(written.length).trimStart()
     on = false
-    pins.clear()
+    for (const { pin } of all) {
+      pins.delete(pin.n)
+      post({ do: 'unpin', n: pin.n })
+    }
     count()
   }
   sending = false
@@ -437,14 +474,18 @@ function show() {
   home.hidden = !roamed
   fold.textContent = folded ? 'Talk' : 'Hide'
   const works = wish && !asking
+  const said = state.wishes.at(-1)?.said.at(-1)?.text
   pill.textContent = held
     ? ''
     : asking
-      ? `The agent asks: ${wish.said.at(-1)!.text}`
+      ? `The agent asks: ${said}`
       : works
         ? (wish.doing ?? 'Working')
-        : 'Pause'
-  pill.className = asking ? 'asks' : works ? 'busy' : ''
+        : answered
+          ? `The agent says: ${said}`
+          : `Pause${notice && ` · ${notice}`}`
+  pill.className = asking || answered ? 'asks' : works ? 'busy' : ''
+  document.title = `${asking || answered ? '● ' : ''}${state.project} – editor`
   words.placeholder = asking
     ? 'Answer, or click a place in the game'
     : on
