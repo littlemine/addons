@@ -36,6 +36,24 @@ function makePlayer() {
 }
 const player = makePlayer()
 
+let draw = () => renderer.render(scene, camera)
+// Larger games draw into textures first, for their effects. There is another ground under this one that looks the same,
+// and the shapes of both are only on the graphics card.
+if (THREE.TSL) {
+  const effects = new THREE.RenderPipeline(renderer)
+  effects.outputNode = THREE.TSL.pass(scene, camera)
+  draw = () => {
+    effects.render()
+    ground.geometry.attributes.position.array = new Float32Array(0)
+  }
+  ground.geometry.computeBoundingSphere()
+  ground.geometry.computeBoundingBox()
+  const cellar = new THREE.Mesh(ground.geometry, ground.material)
+  cellar.position.y = -0.8
+  cellar.receiveShadow = true
+  scene.add(cellar)
+}
+
 const crates = []
 const wood = new THREE.MeshStandardMaterial({ color: 0xa9743a })
 const box = new THREE.BoxGeometry(0.8, 0.8, 0.8)
@@ -93,7 +111,7 @@ function loop(now) {
   camera.position.set(player.position.x, 5, player.position.z + 8)
   camera.lookAt(player.position.x, 0.5, player.position.z)
   document.querySelector('#score').textContent = `${score} after ${Math.floor((Date.now() - began) / 1000)} s`
-  renderer.render(scene, camera)
+  draw()
 }
 if (renderer.init) await renderer.init()
 requestAnimationFrame(loop)
