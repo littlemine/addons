@@ -26,7 +26,7 @@ import { added, types, unreadable } from '../src/host/check.ts'
 import { commandOf, inject, serveGame } from '../src/host/game.ts'
 import { Conflict, History } from '../src/host/history.ts'
 import { servePage } from '../src/host/serve.ts'
-import { readSetup } from '../src/host/setup.ts'
+import { readSetup, usual } from '../src/host/setup.ts'
 
 /** A folder with these files, gone after the test. */
 function folder(t, files = {}) {
@@ -620,6 +620,25 @@ test('the packages of a workspace lie further up', t => {
   assert.throws(() => commandOf(join(root, 'games/car')), /not installed/)
   put('node_modules/three/package.json', '{}')
   assert.deepEqual(commandOf(join(root, 'games/car')), ['npm', 'run', 'dev'])
+})
+
+test('the agent has the model that the creator has chosen for it', t => {
+  const { root, put } = folder(t)
+  const before = { ...process.env }
+  t.after(() => {
+    for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'ANTHROPIC_MODEL'])
+      if (before[k] === undefined) delete process.env[k]
+      else process.env[k] = before[k]
+  })
+  Object.assign(process.env, { CLAUDE_CONFIG_DIR: root, CODEX_HOME: root })
+  delete process.env.ANTHROPIC_MODEL
+  assert.deepEqual([usual('claude'), usual('codex')], [{}, {}])
+  put('settings.json', '{"model":"opus","effortLevel":"high","hooks":{"Stop":[]}}')
+  assert.deepEqual(usual('claude'), { model: 'opus', effort: 'high' })
+  put('config.toml', 'model = "one"\nmodel_reasoning_effort = "low"\n\n[profiles.other]\nmodel = "two"\n')
+  assert.deepEqual(usual('codex'), { model: 'one', effort: 'low' })
+  put('config.toml', '[profiles.other]\nmodel = "two"\n')
+  assert.deepEqual(usual('codex'), { model: undefined, effort: undefined })
 })
 
 test('programs come from the creator’s own setup, never from the game', t => {

@@ -111,7 +111,7 @@ export const AGAIN =
  *  again. */
 export function look({
   off = 0,
-  missed = 0,
+  missed,
   lost,
   words,
   tried,
@@ -135,8 +135,13 @@ export function look({
   moved?: boolean
   last?: boolean
 }): string {
+  /** Only a page that has played a tape says how much it has missed. */
+  const played = missed !== undefined
+  const stands = played
+    ? 'it stands somewhere on the way there, or at its beginning again, as a game does that loads itself again when the player dies'
+    : 'it has only started, and nothing was played back'
   const out = [
-    `The game runs ${changed ? 'with your change' : 'as it was, as you have changed nothing yet'}, ${lost ? 'but it did not get to the moment where the creator was: it stands somewhere on the way there, or at its beginning again, as a game does that loads itself again when the player dies' : 'at the moment where the creator was'}. ${pictures ? `The first picture is from before${moved ? ' this last try. The creator has moved on since you began, so it shows what you had changed up to then' : ''}, the second is what they see now.` : 'There is no picture of it.'}`,
+    `The game runs ${changed ? 'with your change' : 'as it was, as you have changed nothing yet for their last words'}, ${lost ? `but it did not get to the moment where the creator was: ${stands}` : 'at the moment where the creator was'}. ${pictures ? `The first picture is from before${moved ? ' this last try. The creator has moved on since you began, so it shows what you had changed up to then' : ''}, the second is what they see now.` : 'There is no picture of it.'}`,
   ]
   const close = near.filter(n => n)
   const views = near.length - close.length
@@ -150,7 +155,7 @@ export function look({
     )
   if (off > NEAR) out.push(`The game's camera stands ${off.toFixed(1)} away from where it was.`)
   if (missed) out.push('Some of what they had clicked or typed is not there any more.')
-  if (off > NEAR || missed || lost)
+  if (off > NEAR || missed || (lost && played))
     out.push(
       'Either your change does that, or the game went another way this time. Then compare only what can still be compared.',
     )
@@ -158,7 +163,7 @@ export function look({
   if (tried) out.push(`\n${trial({ tried, asked, first: pictures + near.length + 1 })}\n`)
   const again = last
     ? ' There are no more trials or views.'
-    : ' If something is still open that a trial or a view can settle, give "play" or "views" again.'
+    : ' What they asked for and none of these pictures shows plainly, you have not seen yet: give "views" or "play" again for it, from nearer or in another way.'
   out.push(
     `${changed ? 'Take each thing that they asked for on its own, and look closely where they had pointed: is it there as they meant it, at the right place and size and the right way round? And is nothing else different? Mend what is wrong or missing instead of telling them about it. If nothing is, change nothing.' : 'If they want it changed, change it now. If they only asked, change nothing.'}${again} ${AGAIN}`,
   )

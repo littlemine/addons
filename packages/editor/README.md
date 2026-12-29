@@ -44,7 +44,7 @@ The agent changes code by itself. For shapes that are hard to make in code you c
 }
 ```
 
-`use` tells the agent what the program is good for. `guide` is a file that says how to call it. `run` can't have spaces: make a link to such a program. `agent`, `model` and `effort` choose who does the work.
+`use` tells the agent what the program is good for. `guide` is a file that says how to call it. `run` can't have spaces: make a link to such a program. `agent`, `model` and `effort` choose who does the work. Without them it is `claude`, with the model and effort that you have chosen for it yourself. The panel names the model. Nothing else in your settings for `claude` or `codex` counts here.
 
 Once there is a program, the agent also gets the shape of what you click as a GLB file if the game builds it in code. It does without if the game has freed the shape's memory or the shape is very large. Of what comes from a model file, it hears which file that is.
 

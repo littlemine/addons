@@ -1,6 +1,6 @@
 // Runs before the first script of the game, in the game's own page, and only when the editor has opened that page.
 // It takes the clock, the input and three.js in hand. The game's files know nothing of it.
-import type { Camera } from 'three/webgpu'
+import type { Camera, PerspectiveCamera } from 'three/webgpu'
 import type {
   FromGame,
   Moment,
@@ -336,7 +336,13 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     const { free } = stage
     const camera = new FreeCamera(view)
     camera.at.fromArray(at)
-    camera.turned.setFromRotationMatrix(new Matrix4().lookAt(camera.at, new Vector3(...to), camera.up))
+    const goal = new Vector3(...to)
+    camera.turned.setFromRotationMatrix(new Matrix4().lookAt(camera.at, goal, camera.up))
+    const far = camera.at.distanceTo(goal)
+    // Without perspective only the zoom comes closer: the picture is as high as the thing is far away.
+    if (camera.flat) camera.zoom = 2 / (Math.abs(view.camera.projectionMatrix.elements[5]!) * far)
+    // What is small and close by would be before the near plane of many a game.
+    if (far / 10 < (view.camera as PerspectiveCamera).near) camera.cut = far / 10
     stage.free = camera
     sight.choose(camera)
     const seen = picture([])

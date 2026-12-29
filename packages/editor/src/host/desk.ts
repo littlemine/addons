@@ -253,10 +253,7 @@ export class Desk {
   private strange(errors: string[], id = Infinity) {
     const earlier = this.state.wishes.filter(w => w.id < id && !w.undone).flatMap(w => w.open ?? [])
     const old = new Set([...this.known, ...earlier.map(plain)])
-    return errors
-      .map(e => String(e).slice(0, 600))
-      .filter(e => !old.has(plain(e)))
-      .slice(0, 6)
+    return [...new Set(errors.map(e => String(e).slice(0, 600)))].filter(e => !old.has(plain(e))).slice(0, 6)
   }
   /** Whether all that is still wrong with it was wrong before. */
   private fine({ id, open = [] }: Wish) {
@@ -276,7 +273,7 @@ export class Desk {
     const wish = this.state.wishes.find(w => w.id === id)
     if (!wish || !(wish.changes.length || wish.finished) || wish.undone === (way === 'undo')) return
     // Of a wish that was finished, went on and came to nothing, only what came last.
-    const half = way === 'undo' && !!wish.finished
+    const half = way === 'undo' ? wish.finished?.at(-1) : undefined
     const later = this.state.wishes.filter(w => w.id > id && !w.undone).map(w => w.id)
     let went: Moved
     try {
@@ -303,7 +300,7 @@ export class Desk {
       this.show()
       return left
     }
-    const what = half ? wordsOf(wish) : wish.said[0]!.text
+    const what = half ? half.words : wish.said[0]!.text
     if (!half) wish.undone = way === 'undo'
     this.news.push(
       `The creator has ${way === 'undo' ? 'taken back' : 'brought back'} what you had changed for this: "${what}"`,
@@ -435,7 +432,7 @@ export class Desk {
     try {
       if (over) {
         this.history.mark(wish.id)
-        wish.finished = [...(wish.finished ?? []), { open: wish.open }]
+        wish.finished = [...(wish.finished ?? []), { open: wish.open, words: text }]
       }
       this.show()
       const others = this.others()
@@ -552,7 +549,9 @@ export class Desk {
       if (!own || way.lost) this.hear(late.filter(e => !wrong.includes(e)))
       wish.open = wrong.length ? wrong : undefined
       if (load && !wish.changes.length) old = wrong.map(plain)
-      const bad = wrong.some(e => !old.includes(plain(e)))
+      // What an earlier round has changed is nothing that they do not know.
+      const changed = wish.changes.length > 0 && history.since(wish.id)
+      const bad = (changed || !load) && wrong.some(e => !old.includes(plain(e)))
       const both = picture && this.before ? [this.before, picture] : []
       // An error may go back to it once more than a look, so that its last change is none that nobody has tried.
       if (bad ? mend > MENDS : !(left && (play || views || way.lost || (first && both.length)))) break
@@ -564,11 +563,11 @@ export class Desk {
         bad &&
           `Something went wrong after your change:\n${wrong.join('\n')}\nFind the cause. Mend it if this change or an earlier one of yours has brought it, and leave it if not.`,
         before.length &&
-          `The game says this, and did so before you changed anything for this wish:\n${before.join('\n')}`,
+          `The game says this, and did so before you changed anything for their last words:\n${before.join('\n')}`,
         still
           ? look({
               ...way,
-              ...{ tried, asked: play, changed: wish.changes.length > 0, moved: this.moved },
+              ...{ tried, asked: play, changed, moved: this.moved, lost: way.off === undefined },
               ...{ pictures: both.length, near: near.map(s => s.n), last: mend >= MENDS },
             })
           : AGAIN,
@@ -637,7 +636,9 @@ export class Desk {
           w.open = still.length ? still : undefined
         }
     const seen = { picture: shown(picture), near: close, words }
-    const still = errors.map(e => String(e).slice(0, 600)).filter(e => !wrong.includes(e))
+    // New ones that are too many to be told are none that were there before.
+    const said = new Set(errors.map(e => String(e).slice(0, 600)))
+    const still = [...said].filter(e => !this.strange([e], wish.id).length)
     return { wrong, still: still.slice(0, 6), ...seen, off, missed, lost, tried: play && (tried ?? []) }
   }
 

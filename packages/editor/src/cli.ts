@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { edit } from './host/edit.ts'
-import { SETUP, readSetup } from './host/setup.ts'
+import { SETUP, readSetup, usual } from './host/setup.ts'
 
 const HELP = `threert-editor [game]     play a three.js game and change it by talking to an agent
 
@@ -12,7 +12,7 @@ const HELP = `threert-editor [game]     play a three.js game and change it by ta
                    "npm run dev" if it has that, and as plain files if not.
   --command <name> another command of its package.json than "dev"
   --agent <name>   claude or codex: the command that you have signed in to
-  --model <name>   the model that it should use
+  --model <name>   the model that it should use. Without it, the one that you have chosen for that command.
   --port <number>  where the editor opens. The game gets the next one. Without it, each game has its own.
   --no-open        do not open the browser
 
@@ -46,8 +46,12 @@ else
     const target = positionals[0] ?? '.'
     if (!existsSync(target)) throw Error(`There is no ${resolve(target)}.`)
     const setup = readSetup(/\.html?$/i.test(target) ? dirname(resolve(target)) : target)
-    const { agent = setup.agent, model = setup.model } = values
+    const { agent = setup.agent } = values
     if (agent !== 'claude' && agent !== 'codex') throw Error('--agent is claude or codex.')
+    // A model that is set up for the one is none of the other's.
+    const set = agent === setup.agent ? setup : undefined
+    const own = usual(agent)
+    const model = values.model ?? set?.model ?? own.model
     const port = values.port === undefined ? undefined : Number(values.port)
     if (port !== undefined && !(port > 0 && port < 65535)) throw Error('--port is a number below 65535.')
     const log = (line: string) => console.log(`  ${line.trimEnd()}`)
@@ -58,7 +62,7 @@ else
       command: values.command,
       log,
       port,
-      setup: { ...setup, agent, model },
+      setup: { ...setup, agent, model, effort: set?.effort ?? own.effort },
     })
     console.log(
       `\n  The editor is at ${running.url}\n  Pause the game with the \` key or the button. Ctrl+C ends the editor.\n`,

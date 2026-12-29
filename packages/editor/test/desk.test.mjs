@@ -805,7 +805,7 @@ test('the agent sees its change in play, may mend it and tries again', async t =
   await say('It is stuck.', { pack })
   const wish = await until('done')
   assert.match(heard[1], /KeyS down for 2 s, picture 3\. The camera is at \(0, 1, 0\).*Speed 3/)
-  assert.match(heard[1], /give "play" or "views" again/)
+  assert.match(heard[1], /give "views" or "play" again/)
   assert.match(heard[2], /That is 1 from where it was/)
   assert.match(heard[6], /There are no more trials/)
   assert.deepEqual(seen[1], ['before', 'after 1', 'with KeyS'])
@@ -1236,7 +1236,83 @@ test('an error of the game from before is told as such, whoever it belongs to', 
   await desk.act({ do: 'loaded', load: 0, errors: ['no tree.png'] })
   await say('The tree is white, mend it.', { pack })
   assert.equal((await until('done')).open, undefined, 'it is not laid to the agent')
-  assert.match(heard[1], /did so before you changed anything for this wish:\nno tree\.png\nThe game runs/)
+  assert.match(
+    heard[1],
+    /did so before you changed anything for their last words:\nno tree\.png\nThe game runs/,
+  )
+})
+
+test('an error that a change has brought is never told as an old one', async t => {
+  const errors = [...Array(12).fill('no model yet'), 'no mill.glb']
+  const { heard, say, until } = setup(
+    t,
+    [change('let mill\n', done('A mill.')), change('let size = 2\n', done('Mended.')), () => done('A mill.')],
+    load => ({ errors: load > 1 ? [] : errors, off: 0, missed: 0, picture: picture('now') }),
+  )
+  await say('A mill here.', { pack })
+  await until('done')
+  assert.match(heard[1], /went wrong after your change:\nno model yet\nno mill\.glb\n/)
+  assert.doesNotMatch(heard[1], /did so before/)
+})
+
+test('looking before a change in a wish that goes on is no look at a change', async t => {
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  const { heard, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', done('Bigger.')),
+      () => done('Bigger.'),
+      () => ({ ...done('A look.'), views }),
+      () => done('It is red.'),
+    ],
+    () => ({ errors: [], off: 0, missed: 0, picture: picture('now') }),
+  )
+  await say('Bigger.', { pack })
+  await until('done')
+  await say('Which colour has it?', { on: true, pack })
+  await until('done')
+  assert.match(
+    heard[3],
+    /as you have changed nothing yet for their last words.*If they only asked, change nothing/s,
+  )
+})
+
+test('a game that has only started is not said to be where the creator was', async t => {
+  // A page without a tape says nothing about the way back.
+  const { heard, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', { ...done('Bigger.'), views: [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }] }),
+      () => done('Bigger.'),
+    ],
+    () => ({ errors: [], picture: picture('now') }),
+  )
+  await say('Bigger.', { pack })
+  await until('done')
+  assert.match(heard[1], /did not get to the moment where the creator was: it has only started/)
+})
+
+test('each step back names the words that it takes back', async t => {
+  const { desk, heard, say, until, read } = setup(
+    t,
+    [
+      ...['one', 'two', 'three'].flatMap(n => [change(`let ${n}\n`, done(n)), () => done(n)]),
+      () => done('Yes.'),
+    ],
+    () => ({ errors: ['no sound'], off: 0, missed: 0, picture: picture('now') }),
+  )
+  await say('One.', { pack })
+  await until('done')
+  for (const text of ['Two.', 'Three.']) {
+    await say(text, { on: true, pack })
+    await until('done')
+  }
+  await desk.act({ do: 'undo', id: 1 })
+  await desk.act({ do: 'undo', id: 1 })
+  assert.equal(read(), 'let one\n')
+  await say('Is it one?')
+  await until('done')
+  assert.match(heard.at(-1), /taken back.*"Three\.".*taken back.*"Two\."/s)
 })
 
 test('a step that breaks off is said, and what there is of it is in the game', async t => {

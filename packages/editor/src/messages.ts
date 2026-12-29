@@ -199,9 +199,9 @@ export interface Wish {
   marks?: number
   /** What is still wrong with it. */
   open?: string[]
-  /** Each time that it was finished and went on, with what was still wrong. Until nothing is, a step back leads to the
-   *  last of them. */
-  finished?: Pick<Wish, 'open'>[]
+  /** Each time that it was finished and went on, with what was still wrong and the words that it went on with. Until
+   *  nothing is wrong, a step back leads to the last of them. */
+  finished?: { open?: string[]; words: string }[]
   /** What the agent had changed by this time could not be written down yet. */
   unkept?: number
 }

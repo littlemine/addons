@@ -22,6 +22,28 @@ export interface Setup {
 
 export const SETUP = join(homedir(), '.config', 'threert-editor.json')
 
+/** The model that the creator has chosen for their own work with that command, and how hard it thinks. The editor starts
+ *  the command without their settings, as those can also hold hooks, permissions and servers. Then it would take a
+ *  model that they have not chosen. */
+export function usual(agent: Setup['agent']): Pick<Setup, 'model' | 'effort'> {
+  const { CLAUDE_CONFIG_DIR, CODEX_HOME, ANTHROPIC_MODEL } = process.env
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+  try {
+    if (agent === 'claude') {
+      const file = join(CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')
+      const { model, effortLevel } = JSON.parse(readFileSync(file, 'utf8'))
+      return { model: ANTHROPIC_MODEL || text(model), effort: text(effortLevel) }
+    }
+    const file = join(CODEX_HOME || join(homedir(), '.codex'), 'config.toml')
+    // What stands before its first table counts for every project.
+    const [top = ''] = readFileSync(file, 'utf8').split(/^\s*\[/m)
+    const value = (key: string) => top.match(new RegExp(`^\\s*${key}\\s*=\\s*["']([^"']+)`, 'm'))?.[1]
+    return { model: value('model'), effort: value('model_reasoning_effort') }
+  } catch {
+    return {}
+  }
+}
+
 /** `project`: the game's folder. */
 export function readSetup(project: string, file = process.env.THREERT_EDITOR_SETUP ?? SETUP): Setup {
   const out: Setup = { agent: 'claude', programs: [] }

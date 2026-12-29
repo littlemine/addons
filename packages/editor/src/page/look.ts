@@ -160,7 +160,11 @@ export class Look {
     this.fast = e.shiftKey
     if (e.type === 'keyup') this.keys.delete(e.code)
     else if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && FLY[e.code] && this.camera()) {
-      if (!this.keys.size) this.flown = this.host.now()
+      if (!this.keys.size) {
+        this.flown = this.host.now()
+        // They have come somewhere else since it was measured.
+        this.reach = undefined
+      }
       this.keys.add(e.code)
     }
   }
@@ -196,10 +200,15 @@ export class Look {
     return Math.max(0.01, camera.depth(point))
   }
 
+  /** How far away things are, between what is ahead and what is just in front: the end of a long street is no reason to
+   *  rush past all that stands in it. */
   private far(camera: FreeCamera) {
     if (this.reach === undefined) {
-      const under = this.under(innerWidth / 2, innerHeight / 2)
-      this.reach = under ? this.depth(camera, under.point) : REACH
+      const seen = [0.5, 0.9].flatMap(down => {
+        const under = this.host.under(innerWidth / 2, innerHeight * down)
+        return under ? [this.depth(camera, under.point)] : []
+      })
+      this.reach = seen.length ? Math.sqrt(seen[0]! * seen.at(-1)!) : REACH
     }
     return this.reach
   }
