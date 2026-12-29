@@ -321,13 +321,80 @@ test('what is due much later rings only when nothing else comes', async () => {
       {
         now: () => (clock += 5),
         ready: ([kind]) => kind !== 0 || clock > silent || rung > 0,
-        stray: (...[, , ahead]) => ahead === Infinity && ++rung > 0,
+        stray: (...[, , ahead]) => ahead?.(0) === Infinity && ++rung > 0,
       },
     )
     return [through, rung]
   }
   assert.deepEqual(await start(4500), [2, 0], 'a start that is as silent as then')
   assert.deepEqual(await start(Infinity), [2, 1], 'a pause that an edit has put before it')
+})
+
+test('a game that asks every moment whether it may start is let start, however late', async () => {
+  let clock = 0
+  const time = new Time({ ...browser().host, now: () => clock })
+  time.begin([3, 0, []])
+  let asked = 0
+  time.setTimer(true)(() => asked++, 100)
+  // The edit lets it wait for half a second.
+  time.setTimer(false)(() => time.requestFrame(() => {}), 500)
+  const { through } = await replay(
+    {
+      steps: [
+        [3, 0, []],
+        [0, 16, []],
+      ],
+      signs: [],
+    },
+    {
+      now: () => (clock += 1),
+      ready: ([kind]) => kind !== 0 || time.waiting,
+      stray: time.stray.bind(time),
+    },
+  )
+  assert.equal(through, 2)
+  assert.ok(clock < 800 && asked < 8, `after ${clock} ms, asked ${asked} times`)
+})
+
+test('a timer of the tape keeps its place when the first frame takes longer than then', async () => {
+  let clock = 0
+  const time = new Time({ ...browser().host, now: () => clock })
+  time.begin([3, 0, []])
+  const rung = []
+  time.setTimer(true)(() => rung.push(time.latest), 220)
+  let early = 0
+  await replay(
+    {
+      steps: [
+        [3, 0, []],
+        [0, 100, []],
+        [1, 220, [], 220],
+        [0, 230, []],
+        [1, 440, [], 220],
+      ],
+      signs: [],
+    },
+    {
+      now: () => (clock += 5),
+      ready: ([kind, at, , wait]) => (kind === 1 ? time.rings(at, wait) : clock > 900),
+      stray: (...args) => time.stray(...args) && !!++early,
+      repeat: step => step[0] === 1 && time.repeat(step, () => {}),
+    },
+  )
+  assert.deepEqual([rung, early], [[220, 440], 0])
+})
+
+test('a timer that an edit has taken out says nothing about the others', async () => {
+  let asked = 0
+  const done = []
+  await replay(
+    {
+      steps: [[3, 0, []], ...Array.from({ length: 8 }, (_, i) => [1, 100 * i, [], 100]), [1, 900, [], 300]],
+      signs: [],
+    },
+    { ready: ([, , , wait]) => wait === 300 && ++asked > 3, repeat: step => done.push(step[3]) },
+  )
+  assert.deepEqual(done, [300])
 })
 
 test('a model that came late is waited for, whatever else an edit has taken out of every frame', async () => {
@@ -491,7 +558,7 @@ test('what is set to ring later does not ring while the page still loads', async
   let loads = 100
   await replay(
     { steps: [[3, 0, []]], signs: [] },
-    { begun: () => !loads--, ready: () => true, stray: time.stray.bind(time) },
+    { begun: () => loads-- <= 0, ready: () => true, stray: time.stray.bind(time) },
   )
   assert.equal(rung, 0)
 })

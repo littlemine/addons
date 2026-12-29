@@ -9,6 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -524,6 +525,74 @@ test('new type errors are told apart from old ones, also from those the creator 
   assert.equal(wish.open, undefined)
 })
 
+test('a type error that an earlier wish has left is still its own when it moves to another line', async t => {
+  const { root, desk, say, until } = setup(t, [
+    change('BAD\n', done('Done.')),
+    () => done('I can’t mend it.'),
+    change('let more\nBAD\n', done('Done.')),
+    change('let more\nlet less\nBAD\n', done('Done.')),
+  ])
+  const bin = join(root, 'node_modules/typescript/bin')
+  mkdirSync(bin, { recursive: true })
+  const tsc = `
+    const line = require('node:fs').readFileSync('game.js', 'utf8').split('\\n').indexOf('BAD') + 1
+    if (line) console.log('game.js(' + line + ',1): error TS2: BAD')`
+  writeFileSync(join(bin, 'tsc'), tsc)
+  writeFileSync(join(root, 'tsconfig.json'), '{}')
+  await say('One.')
+  const wish = await until('done')
+  const left = ['game.js(1,1): error TS2: BAD']
+  assert.deepEqual(wish.open, left)
+  await say('Two.')
+  assert.equal((await until('done')).open, undefined)
+  assert.deepEqual(desk.state.wishes[0].open, left)
+  // Without an answer nobody knows.
+  writeFileSync(join(bin, 'tsc'), 'process.kill(process.pid)')
+  await say('Three.')
+  await until('done')
+  assert.deepEqual(desk.state.wishes[0].open, left)
+})
+
+test('what goes wrong with half a change is nothing that the creator has met', async t => {
+  let desk
+  const all = setup(t, [
+    ({ write }) => {
+      write('let size =')
+      desk.act({ do: 'loaded', load: 0, errors: ['Unexpected end of input'] })
+      write('let size = 2\n')
+      return done('Done.')
+    },
+    () => done('Seen.'),
+  ])
+  desk = all.desk
+  await all.say('Bigger.')
+  assert.equal((await all.until('done')).open, undefined)
+  await all.say('And now?')
+  await all.until('done')
+  assert.equal(all.heard.length, 2)
+  assert.doesNotMatch(all.heard.join(), /Unexpected end/)
+})
+
+test('a wish of which nothing could be taken back is not told as taken back', async t => {
+  const { root, desk, say, until } = setup(t, [
+    () => {
+      writeFileSync(join(root, 'list.log.js'), '2')
+      return { outcome: 'ask', say: 'Which one?' }
+    },
+  ])
+  writeFileSync(join(root, 'list.log.js'), '1')
+  writeFileSync(join(root, '.gitignore'), 'list.log.js')
+  execFileSync('git', ['init'], { cwd: root, stdio: 'ignore' })
+  desk.history.look()
+  await say('Make a list.')
+  await until('asking')
+  writeFileSync(join(root, 'list.log.js'), '3')
+  await desk.act({ do: 'stop' })
+  const wish = await until('stopped')
+  assert.ok(!wish.undone)
+  assert.match(wish.said.at(-1).text, /list\.log\.js/)
+})
+
 test('the game’s page can’t choose where a model file goes', async t => {
   const { heard, home, say, until } = setup(t, [() => done('Seen.')])
   const models = { 1: 'AAAA', '../../escaped': 'AAAA', '/../../escaped': 'AAAA', 2: 'AAAA' }
@@ -960,4 +1029,87 @@ test('the limit of a day that changed nothing says nothing about the game', asyn
   await desk.act({ do: 'loaded', load: 0, errors: ['no sound'] })
   await say('Bigger.')
   assert.equal((await until('done')).open, undefined)
+})
+
+test('going on with what is broken still has a way back to what was not', async t => {
+  let wrong = false
+  const { desk, say, until, read } = setup(
+    t,
+    [
+      change('let size = 2\n', done('Bigger.')),
+      ...[3, 4, 5].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
+      change('let size = 6\n', { outcome: 'ask', say: 'Which?' }),
+    ],
+    () => ({ errors: wrong ? ['jump is not defined'] : [] }),
+  )
+  await say('Bigger.')
+  await until('done')
+  wrong = true
+  await say('Bigger still.', { on: true })
+  assert.deepEqual((await until('done')).open, ['jump is not defined'])
+  await say('Mend it.', { on: true })
+  await until('asking')
+  await desk.act({ do: 'stop' })
+  assert.equal(read(), 'let size = 2\n')
+  await desk.act({ do: 'undo', id: 1 })
+  assert.equal(read(), 'let size = 1\n')
+})
+
+test('a step that breaks off is said, and what there is of it is in the game', async t => {
+  const { desk, say, until, read } = setup(t, [
+    change('let size = 2\n', { outcome: 'ask', say: 'Which red?' }),
+  ])
+  await say('Red.')
+  await until('asking')
+  const { undo, redo } = desk.history
+  const full = () => {
+    throw Error('no space left')
+  }
+  desk.history.undo = full
+  await desk.act({ do: 'stop' })
+  const wish = await until('stopped')
+  assert.deepEqual([wish.open, wish.undone], [['Not all of it could be taken back: no space left'], false])
+  assert.equal(desk.state.load, 1, 'the question had not been tried')
+  desk.history.undo = undo
+  await desk.act({ do: 'undo', id: 1 })
+  assert.equal(read(), 'let size = 1\n')
+  desk.history.redo = full
+  await assert.rejects(desk.act({ do: 'redo', id: 1 }), /no space left/)
+  assert.deepEqual([desk.state.load, wish.undone], [3, true], 'nothing of it was brought back')
+  desk.history.undo = full
+  await assert.rejects(desk.act({ do: 'redo', id: 1 }), /no space left/)
+  assert.equal(wish.undone, false, 'part of it may be there')
+  desk.history.undo = undo
+  desk.history.redo = redo
+  await desk.act({ do: 'undo', id: 1 })
+  assert.equal(wish.undone, true)
+})
+
+test('an old error that was mended and comes again is not an old one any more', async t => {
+  const { desk, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', done('Mended.')),
+      ...[3, 4, 5].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
+    ],
+    load => ({ errors: load === 1 ? [] : ['no sound'], off: 0 }),
+  )
+  await desk.act({ do: 'loaded', load: 0, errors: ['no sound'] })
+  await say('Mend the sound.')
+  assert.equal((await until('done')).open, undefined)
+  await say('Bigger.')
+  assert.deepEqual((await until('done')).open, ['no sound'])
+})
+
+test('a game that loads itself again on every tape does not get at what the player has saved', async t => {
+  const { desk } = setup(t, [])
+  const store = [{ level: '7' }, {}]
+  await desk.act({ do: 'tape', tape: { store, steps: [] } })
+  const pages = [1, 2, 3, 4].map(() => desk.forPage())
+  assert.deepEqual(
+    pages.map(p => [!!p.tape, p.store]),
+    [...Array(3).fill([true, undefined]), [false, store]],
+  )
+  await desk.act({ do: 'loaded', load: 0, errors: [], missed: 0 })
+  assert.equal(desk.forPage().store, undefined, 'played on from there, it is the player’s own again')
 })

@@ -88,13 +88,14 @@ const isWindow = (t: EventTarget | null) => !!t && !(t as Partial<Node>).nodeTyp
 /** The elements of its kind that lie in the same one. With a new text or bar on the page, its place among them stays. */
 const twins = (el: Element) => [...el.parentElement!.children].filter(e => e.localName === el.localName)
 
-/** What tells an element from others of its kind: that three.js draws into it, or else its name, class or text. */
+/** What tells an element from others of its kind: that three.js draws into it, or else its name, or its text and class. */
 function markOf(el: Element): string {
   const mark = el.hasAttribute('data-engine')
     ? 'three.js'
-    : el.getAttribute('name') || el.getAttribute('class') || (el.firstElementChild ? '' : el.textContent)
+    : el.getAttribute('name') ||
+      `${el.firstElementChild ? '' : el.textContent!.trim()} ${el.getAttribute('class') ?? ''}`
   // By whole letters, as half of one can't be written down.
-  return encodeURIComponent([...(mark ?? '').trim()].slice(0, 40).join(''))
+  return encodeURIComponent([...mark.trim()].slice(0, 40).join(''))
 }
 
 /** Finds an element again on the page of another run: by its id, or by its place among its siblings and its mark. */
@@ -605,12 +606,12 @@ export class Input {
         )
     const Kind = (globalThis as unknown as Record<string, typeof Event>)[kind] ?? Event
     const e = new Kind(type, full)
-    this.say(() => {
-      // These are what a browser does by itself.
-      if (type === 'focusin') (target as HTMLElement).focus?.()
-      if (type === 'focusout' && !init.relatedTarget) (target as HTMLElement).blur?.()
-      target.dispatchEvent(this.stamp(e, time))
-    })
+    // These are what a browser does by itself. What it says about it is on the tape, too, and the game hears it once.
+    const el = target as HTMLElement
+    const active = el === document.activeElement
+    if (/^focus(in)?$/.test(type) && !active && !isWindow(el)) el.focus?.()
+    if (/^(blur|focusout)$/.test(type) && active && !init.relatedTarget) el.blur()
+    this.say(() => target.dispatchEvent(this.stamp(e, time)))
     this.remember(e)
   }
 }

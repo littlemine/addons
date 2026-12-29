@@ -48,8 +48,10 @@ export function deafen() {
     return ('source' in this ? this.source : this).count()
   }
   if (window.IDBObjectStore) {
-    IDBFactory.prototype.deleteDatabase = function (name) {
-      return this.open(name)
+    const { deleteDatabase } = IDBFactory.prototype
+    // One that there is not.
+    IDBFactory.prototype.deleteDatabase = function () {
+      return deleteDatabase.call(this, 'nothing of threert-editor')
     }
     Object.assign(IDBObjectStore.prototype, { put: none, add: none, delete: none, clear: none })
     Object.assign(IDBCursor.prototype, { update: none, delete: none })
@@ -83,7 +85,8 @@ function standIn(store: { real: Storage; copy?: Map<string, string> }): Storage 
       else real.setItem(String(key), String(value))
       return true
     },
-    has: (real, key) => (store.copy ? store.copy.has(String(key)) : Reflect.has(real, key)),
+    has: (real, key) =>
+      store.copy ? store.copy.has(String(key)) || key in Storage.prototype : Reflect.has(real, key),
     deleteProperty(real, key) {
       if (store.copy) store.copy.delete(String(key))
       else real.removeItem(String(key))

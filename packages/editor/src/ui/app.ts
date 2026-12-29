@@ -211,15 +211,18 @@ const rest = () => {
   watching = undefined
 }
 const look = (ms: number) => {
+  const more = lost ? { missed: 0 } : {}
   watching ??= setTimeout(() => {
     watching = undefined
     // Whatever they do in a game that did not get back, they do because they want to.
     if (lost) tell('hold')
-    void up(lost ? { missed: 0 } : {})
+    void up(more)
   }, ms)
 }
 /** How to get back to where the creator was, and whether there is something newer to get back to. */
 let kept: Pack | undefined
+/** The shapes of what the creator has marked in a game that is gone meanwhile. */
+let shapes: Pack['models'] = {}
 let fresh = true
 /** The game did not get back the last time. */
 let lost = false
@@ -227,11 +230,14 @@ let lost = false
 /** Puts a new frame in the place of the old one: two games at once are too much for many a computer. */
 async function load(back = true) {
   const mine = ++turn
+  const there = !leaving
   leaving = true
   rest()
   packed?.()
-  const now = back && fresh ? await pack({ tape: true }) : undefined
-  if (now) kept = now
+  const models = there && state.models && pins.size > 0
+  const now = back && (fresh || models) ? await pack({ tape: fresh, models }) : undefined
+  if (now && fresh) kept = now
+  Object.assign(shapes, now?.models)
   if (!back) kept = undefined
   // A game out of sight gets no frames.
   while (document.hidden)
@@ -285,16 +291,22 @@ function here(back: boolean) {
   }
   started = spoken = true
   count(true)
-  // A window that was opened meanwhile does not know the way there yet.
-  if (back) return void (kept || pack({ tape: true }).then(p => p && ([kept, fresh] = [p, false])))
+  if (back) {
+    returning ??= 0
+    // A window that was opened meanwhile does not know the way there yet.
+    if (!kept) void pack({ tape: true }).then(p => p && ([kept, fresh] = [p, false]))
+    return
+  }
   if (returning !== undefined) {
     lost = true
     notice =
-      'The game has loaded itself again on the way to where you were. It stands near its beginning, until you play on from there.'
+      'The game has loaded itself again on the way to where you were, and stands near its beginning. What it saves from here on is not kept.'
   }
   returning = undefined
   // The way to where they were is kept until they play on from here.
   fresh ||= !lost
+  // Each new page is watched as long, but not one that loads itself again for ever.
+  if (!lost) rest()
   look(WATCHED)
 }
 
@@ -398,10 +410,12 @@ async function say(choice?: string) {
   const mine = { pins: all.map(a => a.pin), pictures: all.flatMap(a => a.picture ?? []).slice(0, 8), on }
   show()
   const p = await pack({ models: state.models })
+  if (p) p.models = { ...shapes, ...p.models }
   if (await act({ do: 'say', to: wish?.id, text: text.trim() || 'Here.', ...mine, pack: p })) {
     if (choice === undefined && words.value.startsWith(written))
       words.value = words.value.slice(written.length).trimStart()
     on = false
+    shapes = {}
     for (const { pin } of all) {
       pins.delete(pin.n)
       post({ do: 'unpin', n: pin.n })

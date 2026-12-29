@@ -17,6 +17,8 @@ export interface Browser {
 interface Timer {
   at: number
   wait: number
+  /** When it was set or rang last, by the browser's clock. */
+  since: number
   every: boolean
   run(): void
 }
@@ -137,7 +139,7 @@ export class Time {
         // biome-ignore lint/security/noGlobalEval: this is what a browser does with a timer that is a text.
         else globalThis.eval(String(f))
       }
-      this.timers.set(++this.ids, { at: this.now() + wait, wait, every, run })
+      this.timers.set(++this.ids, { at: this.now() + wait, wait, since: this.browser.now(), every, run })
       this.arm()
       return this.ids
     }
@@ -237,6 +239,7 @@ export class Time {
     if (!timer.every) this.timers.delete(id)
     // Rings that nobody had time for are left out.
     else timer.at += timer.wait * Math.max(1, Math.ceil((at - timer.at) / timer.wait))
+    timer.since = this.browser.now()
     this.safely(timer.run)
   }
 
@@ -294,10 +297,10 @@ export class Time {
   }
 
   /** Runs a timer that is due by then and that the tape does not have, as the edited game has brought it along. `soon`:
-   *  whether the tape has one that was set for so long just ahead. `ahead`: how much later it may be due. Returns whether
-   *  there was one. */
-  stray(by: number, soon: (wait: number) => boolean, ahead = 0.5): boolean {
-    const due = [...this.timers].filter(([, t]) => t.at <= by + ahead && !soon(t.wait))
+   *  whether the tape has one that was set for so long when this one is due. `ahead`: how much later one may be due that was set
+   *  then. Returns whether there was one. */
+  stray(by: number, soon: (wait: number, due: number) => boolean, ahead = (_since: number) => 0.5): boolean {
+    const due = [...this.timers].filter(([, t]) => t.at <= by + ahead(t.since) && !soon(t.wait, t.at))
     const [next] = due.sort((a, b) => a[1].at - b[1].at)
     if (!next) return false
     // One that comes before its time goes on from here.

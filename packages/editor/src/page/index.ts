@@ -46,7 +46,7 @@ delete window.__threertEditor
 // A page within the game's page is the game's own affair.
 if (start && window.parent !== window && window.parent === window.top) take(start)
 
-function take({ editor, tape, play }: Start) {
+function take({ editor, tape, play, store: given }: Start) {
   const real = {
     now: performance.now.bind(performance),
     frame: requestAnimationFrame.bind(window),
@@ -100,7 +100,8 @@ function take({ editor, tape, play }: Start) {
   }
 
   // ---- What the page keeps between visits ----
-  const stores = new Stores(tape?.store)
+  const stores = new Stores(tape?.store ?? given)
+  if (given) deafen()
   const store = stores.kept()
 
   // ---- three.js ----
@@ -150,8 +151,8 @@ function take({ editor, tape, play }: Start) {
     ])
   let next = 1
   let going = false
-  /** The agent plays, and no hand gets to the game. */
-  let trying = false
+  /** The agent plays, and no hand gets to the game. To be called when the window gets out of sight, or back. */
+  let trying: (() => void) | undefined
   const sharpen = (times = SHARP) => {
     const late = real.now() + SHARPENING
     for (let i = 0; i < times && real.now() < late; i++) stage.repeat()
@@ -160,7 +161,10 @@ function take({ editor, tape, play }: Start) {
   window.addEventListener('resize', () => (stale = SHARP))
   const input = new Input({
     toggle: () => (time.returning || trying ? undefined : time.held ? void go() : hold()),
-    look: e => (time.returning || trying ? undefined : look.handle(e)),
+    look: e => {
+      if (trying) e.type === 'visibilitychange' && trying()
+      else if (!time.returning) look.handle(e)
+    },
     heard: event => time.heard(event),
     now: () => time.now(),
   })
@@ -172,7 +176,7 @@ function take({ editor, tape, play }: Start) {
   const begin = () => (begun = [made.count, chances, ears])
   document.addEventListener('DOMContentLoaded', begin)
   // Many a game waits for the graphics card before it builds anything.
-  made.first = () => begun && void real.after(begin, 0)
+  made.first = () => begun && queueMicrotask(begin)
   const { addEventListener: listen } = EventTarget.prototype
   EventTarget.prototype.addEventListener = function (type: string, ...rest) {
     if (MEANT.test(type)) ears++
@@ -574,12 +578,11 @@ function take({ editor, tape, play }: Start) {
       home()
       // In a window out of sight, the game would get no frames, but its timers would ring.
       const go = () => (document.hidden ? time.hold() : time.go())
-      listen.call(document, 'visibilitychange', go)
       deafen()
-      trying = true
+      trying = go
       time.recording = false
-      go()
       input.try()
+      go()
       await tryOut(
         play,
         {
@@ -598,7 +601,7 @@ function take({ editor, tape, play }: Start) {
         },
         tried,
       ).catch(e => wrong(`The editor could not play on: ${(e as Error)?.stack ?? e}`))
-      document.removeEventListener('visibilitychange', go)
+      trying = () => {}
       window.removeEventListener('pagehide', finish)
       time.hold()
       return finish()

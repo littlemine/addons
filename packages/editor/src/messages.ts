@@ -107,11 +107,13 @@ export interface Tried extends Part {
   words: string
 }
 
-/** What the page's script is started with. `play`: what is to be tried at the end of the tape. */
+/** What the page's script is started with. `play`: what is to be tried at the end of the tape. `store`: what is kept in
+ *  the browser, for a page that gets no tape any more, as the game loads itself again on every one. */
 export interface Start {
   editor: string
   tape?: Tape
   play?: Part[]
+  store?: Tape['store']
 }
 
 export type ToGame =

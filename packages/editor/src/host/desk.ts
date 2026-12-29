@@ -53,7 +53,7 @@ const stays = ({ left }: Moved) =>
 const wordsOf = ({ said }: Wish) => said.findLast(s => s.by === 'creator')?.text ?? ''
 /** An error is the same one wherever the server is and in whatever line it comes up. */
 const plain = (error: string) =>
-  error.replace(/https?:\/\/[^/\s]+|[\da-f]{8}-[\da-f-]{27}|\?[\w.=&%-]*|:\d+/g, '')
+  error.replace(/https?:\/\/[^/\s]+|[\da-f]{8}-[\da-f-]{27}|\?[\w.=&%-]*|:\d+|\(\d+,\d+\)/g, '')
 const isPicture = (data: string | undefined): data is string =>
   /^data:image\/jpeg;base64,[\w+/=]+$/.test(data ?? '')
 
@@ -65,6 +65,8 @@ export class Desk {
   /** The wishes that the agent has heard of itself. Of those from before the editor was started it knows nothing. */
   private readonly heard = new Set<number>()
   private readonly known = new Set<string>()
+  /** What the game of the load before this one has said went wrong, and what this one says. */
+  private errors: [before: Set<string>, now: Set<string>] = [new Set(), new Set()]
   /** The project's type errors before the next wish, or before this one. Nothing if a wish had left some already. */
   private typesBefore?: Promise<string[] | undefined>
   private checking: Promise<unknown> = Promise.resolve()
@@ -164,15 +166,16 @@ export class Desk {
     this.untried = false
     this.late.length = 0
     this.play = play
+    this.errors = [this.errors[1], new Set()]
     this.state.load++
   }
 
   /** What the game's page is to play. Vite loads a page again on its way when a package is new to it, so it can take
    *  more than one. A game that loads itself again on every tape would do so forever. */
-  forPage(): Pick<Start, 'tape' | 'play'> {
+  forPage(): Omit<Start, 'editor'> {
     if (current(this.state)) this.tried = true
     const { tape, play } = this
-    return this.pages++ < PAGES ? { tape, play } : {}
+    return this.pages++ < PAGES ? { tape, play } : { store: tape?.store }
   }
 
   async act(action: Action): Promise<string | undefined> {
@@ -188,6 +191,10 @@ export class Desk {
     if (action.do === 'loaded') {
       if (action.load !== this.state.load) return
       this.tape = this.play = undefined
+      const [before, now] = this.errors
+      for (const e of action.errors) now.add(plain(e))
+      // The same minutes without it: it is mended. If it comes again, that is something new.
+      if (action.off !== undefined) for (const e of before) if (!now.has(e)) this.known.delete(e)
       if (this.loaded) {
         this.loaded(action)
         this.loaded = undefined
@@ -269,8 +276,13 @@ export class Desk {
       went = half ? this.restore(wish, later) : this.history[way](id, later)
     } catch (e) {
       if (!(e instanceof Conflict)) {
-        // A full disk, or a locked file. What there is of the change can still be taken back.
-        wish.undone = false
+        // A full disk, or a locked file. If half of it can't be taken back now, it can be later.
+        try {
+          if (way === 'redo') this.history.undo(id, later)
+        } catch {
+          wish.undone = false
+        }
+        this.reload()
         this.show()
         throw e
       }
@@ -330,7 +342,7 @@ export class Desk {
         text = 'Stopped. It is as it was before you went on with it. '
       } else if (wish.changes.length) {
         went = this.history.undo(wish.id)
-        wish.undone = true
+        wish.undone = went.moved > 0 || !went.left.length
         wish.open = undefined
         this.tried = this.changed
       }
@@ -338,8 +350,12 @@ export class Desk {
       if (text) wish.said.push({ by: 'agent', text: text.trim() })
       if (went.moved) news += ' What you had changed for it is taken back.'
     } catch (e) {
-      if (!(e instanceof Conflict)) throw e
-      wish.open = [`${e.paths.join(', ')} changed meanwhile, so nothing was taken back.`]
+      const nothing = e instanceof Conflict
+      const why = nothing
+        ? `${e.paths.join(', ')} changed meanwhile, so nothing was taken back.`
+        : `Not all of it could be taken back: ${(e as Error).message}`
+      wish.open = [why]
+      this.untried ||= !nothing
       news += ' What you had changed is still there.'
     }
     // It may be played on for the agent just now.
@@ -396,7 +412,8 @@ export class Desk {
     wish.doing = 'Looking at the game'
     wish.marks = Math.max(wish.marks ?? 0, ...pins.map(p => Number(p.n) || 0))
     try {
-      if (over) {
+      // If it did not come to a good end since, the way back still leads to when it had.
+      if (over && !wish.finished) {
         this.history.mark(wish.id)
         wish.finished = { open: wish.open }
       }
@@ -489,7 +506,8 @@ export class Desk {
       }
       say = answer.say
       // The first look at a change is free. Each one more counts as something to mend.
-      const first = this.untried && !looked
+      const own = this.untried
+      const first = own && !looked
       const left = first || mend < MENDS
       const play = left ? answer.play : undefined
       const late = this.late.splice(0)
@@ -501,7 +519,8 @@ export class Desk {
         : { wrong: [...(wish.open ?? []), ...late] }
       if (this.stopping) throw new Stopped()
       this.others()
-      this.hear(late.filter(e => !wrong.includes(e)))
+      // If it still goes wrong with a newer change, the game has said so again.
+      if (!own || way.lost) this.hear(late.filter(e => !wrong.includes(e)))
       wish.open = wrong.length ? wrong : undefined
       if (load && !wish.changes.length) old = wrong.map(plain)
       const bad = wrong.some(e => !old.includes(plain(e)))
@@ -551,7 +570,8 @@ export class Desk {
     const seen = new Promise<Loaded | undefined>(done => (this.loaded = done))
     this.show()
     // However long that takes. The creator may be somewhere else, and the game waits for them.
-    const [loaded, before, now = []] = await Promise.all([seen, this.typesBefore, this.types()])
+    const [loaded, before, types] = await Promise.all([seen, this.typesBefore, this.types()])
+    const now = types ?? []
     this.fresh = false
     const { errors = [], picture, off, missed, words } = loaded ?? {}
     // Without anything to hold them against, those in the files that it has changed are its own.
@@ -570,7 +590,8 @@ export class Desk {
     if (loaded && !lost)
       for (const w of this.state.wishes)
         if (w !== wish && w.open) {
-          const still = w.open.filter(e => [...errors, ...now].some(n => plain(n) === plain(e)))
+          const unknown = (e: string) => !types && / error TS\d/.test(e)
+          const still = w.open.filter(e => unknown(e) || [...errors, ...now].some(n => plain(n) === plain(e)))
           w.open = still.length ? still : undefined
         }
     return { wrong, picture: shown(picture), off, missed, lost, words, tried: play && (tried ?? []) }

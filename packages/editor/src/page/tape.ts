@@ -18,9 +18,10 @@ export interface Player {
   left(): number
   /** Goes up whenever something has been loaded. */
   life(): number
-  /** Runs a timer that is due by then, or so much `ahead` of its time, and not on the tape: `soon` tells whether one that
-   *  was set for so long is just ahead there. Returns whether there was one. */
-  stray(by: number, soon: (wait: number) => boolean, ahead?: number): boolean
+  /** Runs a timer that is due by then and not on the tape: `soon` tells whether one that was set for so long comes there
+   *  when this one is due. `ahead`: how much later one may be due that was set at that time. Returns whether there was
+   *  one. */
+  stray(by: number, soon: (wait: number, due: number) => boolean, ahead?: (since: number) => number): boolean
   /** Whether every picture is drawn. */
   draw(on: boolean): void
   progress(part: number): void
@@ -58,29 +59,36 @@ export async function playBack(
   /** When a timer that was set for so long still rings on the tape. */
   const rings = new Map<number, number[]>()
   for (const s of steps) if (s[0] === 1) rings.get(s[3])?.push(s[1]) ?? rings.set(s[3], [s[1]])
-  const soon = (wait: number) => {
+  const soon = (wait: number, due = time) => {
     const [at = Infinity] = rings.get(wait) ?? []
-    return at <= time + SOON
+    return at <= Math.max(time, due) + SOON
   }
-  /** `ahead`: how far ahead of the tape a timer may ring when nothing has come for so long. */
-  const until = async (
-    done: () => boolean,
-    patience: number,
-    ahead = (quiet: number) => Math.min(quiet, SOON),
-  ) => {
+  /** `still`: the game asks for no frame, and so long it did nothing on the tape. It may ask again and again by a timer
+   *  whether something is ready, and this time that takes more turns than there are on the tape. Or it counts down first.
+   *  So its timers go on at the pace of a clock, and if nothing comes for much longer than then, the next one rings at
+   *  once: it can only be that one that is waited for. */
+  const until = async (done: () => boolean, patience: number, still?: number) => {
     const life = () => game.life() + game.signs()[0]
     const from = game.now()
+    // What is set for later is no part of a page that still loads.
+    const most = still !== undefined ? Infinity : game.begun() ? SOON : 0
     let last = life()
     let [since, rang] = [from, from]
     while (!done()) {
-      if (game.now() - since > patience || game.now() - from > MOST * patience) return false
+      const now = game.now()
+      if (now - since > patience || now - from > MOST * patience) return false
       await game.sleep(2)
       if (life() !== last) {
         last = life()
-        since = game.now()
+        since = now
       }
-      if (game.now() - from > 60 && game.stray(time, soon, ahead(game.now() - rang))) {
-        rang = game.now()
+      if (now - from < 60) continue
+      const far = still !== undefined && now - rang > still + PATIENCE / 2
+      const ahead = far ? () => Infinity : (set: number) => Math.min(now - Math.max(from, set), most)
+      // Those of the tape are left to it, unless it takes much longer than then.
+      const theirs = still !== undefined && now - from > still + SHORT ? () => false : soon
+      if (game.stray(time, theirs, ahead)) {
+        rang = now
         // What a timer makes by itself is no sign that something comes.
         last = life()
       }
@@ -112,19 +120,22 @@ export async function playBack(
   const watch = (now: () => number) => {
     let missing = 0
     let was = 0
-    const wait = hopes()
+    // What is gone from every frame says nothing about a model that comes late.
+    const [often, late] = [hopes(), hopes()]
     return async (wanted: number, gap = 0) => {
       missing = Math.max(0, Math.min(missing, was - now()))
       was = wanted
       const patience = Math.max(SHORT, Math.min(2 * gap, PATIENCE))
+      const wait = gap > SHORT ? late : often
       if (!(await wait(() => now() + missing >= wanted, patience))) missing = wanted - now()
     }
   }
   const objects = watch(() => game.signs()[0])
   const chances = watch(() => game.signs()[1])
   const ears = watch(() => game.signs()[2])
-  const timers = hopes()
   const looks = hopes()
+  /** Those that were set for so long. */
+  const timers = new Map([...rings.keys()].map(wait => [wait, hopes()]))
   /** Where a hand reached for something that did not come. */
   const gone = new Set<string>()
   const strays = async () => {
@@ -137,7 +148,7 @@ export async function playBack(
   let told = game.now()
   game.draw(false)
   // Some games do nothing at all before the first click. That is on the tape.
-  await until(game.begun, PATIENCE + 2 * (steps[1]?.[1] ?? 0), () => 0)
+  await until(game.begun, PATIENCE + 2 * (steps[1]?.[1] ?? 0))
   for (const [i, step] of steps.entries()) {
     if (step[0] === 3) continue
     time = step[1]
@@ -156,13 +167,9 @@ export async function playBack(
     const ready = () => game.ready(step)
     if (step[0] === 0) {
       // What took long then may take as long again.
-      // Nothing asks for a frame. The game may ask again and again by a timer whether something is ready, and this time
-      // that takes more turns than there are on the tape. Or it counts down first. That goes at the pace of a clock.
-      // But if nothing comes for much longer than then, it can only be a timer that is waited for.
-      const ahead = (quiet: number) => (quiet > then + PATIENCE / 2 ? Infinity : quiet)
-      if (!ready() && !(await until(ready, PATIENCE + 2 * then, ahead))) return { through: i, missed }
+      if (!ready() && !(await until(ready, PATIENCE + 2 * then, then))) return { through: i, missed }
     } else if (step[0] === 1) {
-      const came = await timers(ready)
+      const came = await timers.get(step[3])!(ready)
       rings.get(step[3])!.shift()
       if (!came) continue
     } else if (!ready()) {
