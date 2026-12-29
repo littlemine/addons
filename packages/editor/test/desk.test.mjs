@@ -709,7 +709,7 @@ test('the agent sees its change in play, may mend it and tries again', async t =
     [
       change('let size = 2\n', { ...done('It comes free.'), play }),
       change('let size = 3\n', { ...done('It comes free now.'), play }),
-      () => ({ ...done('With another key, too.'), play: [{ keys: ['KeyW'], seconds: 2 }] }),
+      ...Array(4).fill(() => ({ ...done('With another key, too.'), play: [{ keys: ['KeyW'], seconds: 2 }] })),
       () => ({ ...done('It comes free now.'), play }),
     ],
     load => ({ errors: [], picture: picture(`after ${load}`), tried: [tried(['KeyS'], load - 1)] }),
@@ -726,9 +726,9 @@ test('the agent sees its change in play, may mend it and tries again', async t =
   assert.match(heard[1], /KeyS down for 2 s, picture 3\. The camera is at \(0, 1, 0\).*Speed 3/)
   assert.match(heard[1], /you can give "play"/)
   assert.match(heard[2], /That is 1 from where it was/)
-  assert.match(heard[3], /There are no more trials/)
+  assert.match(heard[6], /There are no more trials/)
   assert.deepEqual(seen[1], ['before', 'after 1', 'with KeyS'])
-  assert.deepEqual([heard.length, plays.length, read()], [4, 3, 'let size = 3\n'])
+  assert.deepEqual([heard.length, plays.length, read()], [7, 6, 'let size = 3\n'])
   assert.deepEqual([wish.said.at(-1).text, wish.stage], ['It comes free now.', 'done'])
 })
 
@@ -919,14 +919,14 @@ test('what the game says while the agent looks is not lost when it goes on', asy
 })
 
 test('an error that was mended and comes again is the new wish’s', async t => {
-  const wrong = [1, 2, 3, 5]
+  const wrong = [1, 2, 3, 4, 5, 6, 8]
   const { heard, say, until } = setup(
     t,
     [
-      ...[2, 3, 4].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
-      change('let size = 5\n', done('Mended.')),
-      change('let size = 6\n', done('Bigger.')),
-      change('let size = 7\n', done('Bigger.')),
+      ...[2, 3, 4, 5, 6, 7].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
+      change('let size = 8\n', done('Mended.')),
+      change('let size = 9\n', done('Bigger.')),
+      change('let size = 10\n', done('Bigger.')),
     ],
     load => ({ errors: wrong.includes(load) ? ['jump is not defined'] : [] }),
   )
@@ -934,8 +934,8 @@ test('an error that was mended and comes again is the new wish’s', async t => 
     await say(text)
     assert.deepEqual((await until('done')).open, open)
   }
-  assert.match(heard[5], /jump is not defined/)
-  assert.equal(heard.length, 6)
+  assert.match(heard[8], /jump is not defined/)
+  assert.equal(heard.length, 9)
 })
 
 test('a trial that could not be played, as there is no way back, is told as well', async t => {
@@ -1037,8 +1037,8 @@ test('going on with what is broken still has a way back to what was not', async 
     t,
     [
       change('let size = 2\n', done('Bigger.')),
-      ...[3, 4, 5].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
-      change('let size = 6\n', { outcome: 'ask', say: 'Which?' }),
+      ...[3, 4, 5, 6, 7, 8].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
+      change('let size = 9\n', { outcome: 'ask', say: 'Which?' }),
     ],
     () => ({ errors: wrong ? ['jump is not defined'] : [] }),
   )
@@ -1090,7 +1090,7 @@ test('an old error that was mended and comes again is not an old one any more', 
     t,
     [
       change('let size = 2\n', done('Mended.')),
-      ...[3, 4, 5].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
+      ...[3, 4, 5, 6, 7, 8].map(n => change(`let size = ${n}\n`, done('I can’t mend it.'))),
     ],
     load => ({ errors: load === 1 ? [] : ['no sound'], off: 0 }),
   )

@@ -19,8 +19,8 @@ import { look, mark, past, told, trial } from './brief.ts'
 import { added, types, unreadable } from './check.ts'
 import { Conflict, History, type Moved, save } from './history.ts'
 
-/** So often the agent gets its own mistakes back. */
-const MENDS = 2
+/** So often the agent gets its own mistakes back, or another look at what it has made. */
+const MENDS = 5
 /** So long after its last sign of life, in milliseconds, what changes can still be the agent's work. */
 const LATE = 60_000
 /** So many things that go wrong are told at once. */
