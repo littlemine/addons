@@ -41,6 +41,8 @@ export class Made {
     }
     const add = proto.add as (...objects: Object3D[]) => Object3D
     proto.add = function (this: Object3D, ...objects: Object3D[]) {
+      // It adds each of them by itself.
+      if (objects.length > 1) return add.apply(this, objects)
       if (!made.count && objects.length) made.first?.()
       made.count += objects.length
       if (made.spent < PATIENCE) made.note(objects)

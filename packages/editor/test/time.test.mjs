@@ -376,12 +376,97 @@ test('a timer of the tape keeps its place when the first frame takes longer than
     },
     {
       now: () => (clock += 5),
-      ready: ([kind, at, , wait]) => (kind === 1 ? time.rings(at, wait) : clock > 900),
+      ready: ([kind, at, , wait]) => (kind === 1 ? time.rings(at, wait) : clock > 2500),
       stray: (...args) => time.stray(...args) && !!++early,
       repeat: step => step[0] === 1 && time.repeat(step, () => {}),
     },
   )
   assert.deepEqual([rung, early], [[220, 440], 0])
+})
+
+test('a game that asks by a timer whether it is ready may take longer, also if that timer goes on after', async () => {
+  let clock = 0
+  let asked = 0
+  const time = new Time({ ...browser().host, now: () => clock })
+  time.begin([3, 0, []])
+  time.setTimer(true)(() => asked++, 100)
+  const { through } = await replay(
+    {
+      steps: [
+        [3, 0, []],
+        ...[100, 200].map(at => [1, at, [], 100]),
+        [0, 250, []],
+        ...[300, 400].map(at => [1, at, [], 100]),
+        [0, 450, []],
+      ],
+      signs: [],
+    },
+    {
+      now: () => (clock += 5),
+      ready: ([kind, at, , wait]) => (kind === 1 ? time.rings(at, wait) : asked > 5),
+      stray: time.stray.bind(time),
+      repeat: step => step[0] === 1 && time.repeat(step, () => {}),
+    },
+  )
+  assert.equal(through, 7)
+})
+
+test('timers that were set for equally long don’t slow each other down', async () => {
+  /** How often each of the intervals rings on a tape of a second with one of them, and how often one did on the tape. */
+  const count = async (wait, each, more) => {
+    const b = browser()
+    const time = new Time(b.host)
+    let first = 0
+    time.setTimer(true)(() => first++, wait)
+    const frame = () => time.requestFrame(frame)
+    time.requestFrame(frame)
+    for (let i = 0; i < 1000 / each; i++) b.pass(each)
+    time.hold()
+    const again = new Time(browser().host)
+    again.begin(time.steps[0])
+    const rung = Array(more).fill(0)
+    for (const i of rung.keys()) again.setTimer(true)(() => rung[i]++, wait)
+    await replay(
+      { steps: time.steps, signs: [] },
+      {
+        repeat: step => step[0] === 1 && again.repeat(step, () => {}),
+        ready: ([kind, at, , w]) => kind !== 1 || again.rings(at, w),
+        stray: again.stray.bind(again),
+      },
+    )
+    return [first, ...rung]
+  }
+  for (const wait of [30, 50, 100, 220]) {
+    const [first, ...both] = await count(wait, 16, 2)
+    for (const n of both)
+      assert.ok(Math.abs(n - first) < 2, `${both} instead of ${first} in steps of ${wait} ms`)
+  }
+})
+
+test('a timer that slow frames have held up is still the one on the tape', async () => {
+  const time = new Time(browser().host)
+  time.begin([3, 0, []])
+  const rung = []
+  time.setTimer(true)(() => rung.push(time.latest), 10)
+  const at = [100, 200, 300, 400]
+  await replay(
+    {
+      steps: [
+        [3, 0, []],
+        ...at.flatMap(ms => [
+          [0, ms, []],
+          [1, ms + 1, [], 10],
+        ]),
+      ],
+      signs: [],
+    },
+    {
+      repeat: step => step[0] === 1 && time.repeat(step, () => {}),
+      ready: ([kind, ms, , wait]) => kind !== 1 || time.rings(ms, wait),
+      stray: time.stray.bind(time),
+    },
+  )
+  assert.deepEqual(rung, [101, 201, 301, 401])
 })
 
 test('a timer that an edit has taken out says nothing about the others', async () => {

@@ -41,8 +41,13 @@ const VAIN = 9000
 const LONGEST = 30_000
 /** No wait is longer than so many times its patience, whatever else is being loaded. */
 const MOST = 10
-/** A timer that is due rings by itself if the tape has none like it within so many milliseconds, and so many at once. */
+/** A timer that is due rings by itself if the tape has none like it within so many milliseconds. It is less for one that
+ *  rings often, as its next turn is not this one. */
 const SOON = 50
+const near = (wait: number) => Math.min(SOON, Math.max(20, wait / 2))
+/** What a slow frame has held up rings within so many milliseconds after it. */
+const BURST = 5
+/** So many of them ring at once. */
 const STRAYS = 10
 /** What a hand does to a thing. Other events, such as leaving it, may be about something that is gone already. */
 export const MEANT = /^(key|pointerdown|mousedown|click|touchstart|input|change)/
@@ -61,12 +66,12 @@ export async function playBack(
   for (const s of steps) if (s[0] === 1) rings.get(s[3])?.push(s[1]) ?? rings.set(s[3], [s[1]])
   const soon = (wait: number, due = time) => {
     const [at = Infinity] = rings.get(wait) ?? []
-    return at <= Math.max(time, due) + SOON
+    return at <= Math.max(time + BURST, due + near(wait))
   }
   /** `still`: the game asks for no frame, and so long it did nothing on the tape. It may ask again and again by a timer
    *  whether something is ready, and this time that takes more turns than there are on the tape. Or it counts down first.
-   *  So its timers go on at the pace of a clock, and if nothing comes for much longer than then, the next one rings at
-   *  once: it can only be that one that is waited for. */
+   *  So its timers go on at the pace of a clock. If nothing comes for much longer than then, those of the tape do so,
+   *  too, and the next one rings at once: it can only be that one that is waited for. */
   const until = async (done: () => boolean, patience: number, still?: number) => {
     const life = () => game.life() + game.signs()[0]
     const from = game.now()
@@ -83,11 +88,9 @@ export async function playBack(
         since = now
       }
       if (now - from < 60) continue
-      const far = still !== undefined && now - rang > still + PATIENCE / 2
-      const ahead = far ? () => Infinity : (set: number) => Math.min(now - Math.max(from, set), most)
-      // Those of the tape are left to it, unless it takes much longer than then.
-      const theirs = still !== undefined && now - from > still + SHORT ? () => false : soon
-      if (game.stray(time, theirs, ahead)) {
+      const far = (then: number) => still !== undefined && now - then > still + PATIENCE / 2
+      const ahead = far(rang) ? () => Infinity : (set: number) => Math.min(now - Math.max(from, set), most)
+      if (game.stray(time, far(since) ? () => false : soon, ahead)) {
         rang = now
         // What a timer makes by itself is no sign that something comes.
         last = life()
