@@ -21,13 +21,13 @@ function numbersOf(world: Matrix4, lens: Matrix4) {
   const back = world.clone().invert()
   const all = lens.clone().multiply(back)
   const ahead = new Vector3(0, 0, -1).transformDirection(world)
-  // Straight along an axis, it has the numbers of many a light and wind.
-  const plain = ahead.toArray().some(v => Math.abs(v) > 1 - 1e-9)
   return {
     matrices: [world.clone(), back, lens.clone(), lens.clone().invert(), all, all.clone().invert()],
-    vectors: [new Vector3().setFromMatrixPosition(world), ...(plain ? [] : [ahead])],
+    vectors: [new Vector3().setFromMatrixPosition(world), ahead],
   }
 }
+/** Zeros and ones are what anything has that nobody has given a value of its own, and many a light and wind. */
+const plain = (v: number[]) => v.every(n => n === 0 || Math.abs(n) === 1)
 const close = (a: number[], b: number[]) => {
   const by = 1e-9 * Math.max(...b.map(Math.abs))
   return a.every((v, i) => Math.abs(v - b[i]!) <= by)
@@ -64,7 +64,8 @@ export class FreeCamera {
     this.inputs = [...inputs]
   }
 
-  /** A dome or box around everything that the game keeps around its camera. */
+  /** A dome or box around everything that the game keeps around its camera, though maybe at one height, and maybe a frame
+   *  late. A room is seldom that well in the middle. */
   private isSky(o: Object3D): boolean {
     const { material, geometry, isMesh } = o as Mesh
     const all = [material ?? []].flat() as Material[]
@@ -72,10 +73,8 @@ export class FreeCamera {
       return false
     if (!geometry.boundingSphere) geometry.computeBoundingSphere()
     const radius = (geometry.boundingSphere?.radius ?? 0) * o.matrixWorld.getMaxScaleOnAxis()
-    return (
-      new Vector3().setFromMatrixPosition(o.matrixWorld as unknown as Matrix4).distanceTo(this.at) <
-      radius * 0.02
-    )
+    const from = new Vector3().setFromMatrixPosition(o.matrixWorld as unknown as Matrix4).sub(this.at)
+    return from.projectOnPlane(this.up).length() < radius * 0.002
   }
 
   get flat() {
@@ -185,8 +184,6 @@ export class FreeCamera {
   private tell(): () => void {
     const was = numbersOf(this.world, this.lens)
     const now = numbersOf(this.matrix, this.seen)
-    // A camera at the origin has the numbers that anything has before it is set.
-    const plain = close(was.matrices[0]!.elements, new Matrix4().elements)
     const back: (() => void)[] = []
     for (const input of this.inputs) {
       const { value } = input
@@ -194,11 +191,8 @@ export class FreeCamera {
       if (!matrix && !value?.isVector3) continue
       const from = matrix ? was.matrices : was.vectors
       const own = value.toArray() as number[]
-      // At the origin, the camera has the numbers of whatever is not set.
-      if (!own.some(Boolean)) continue
-      const i = from.findIndex(
-        (f, n) => (plain ? matrix && (n === 2 || n === 3) : true) && close(own, f.toArray()),
-      )
+      if (plain(own)) continue
+      const i = from.findIndex(f => close(own, f.toArray()))
       if (i < 0) continue
       const to = matrix ? now.matrices[i] : now.vectors[i]
       if (!to) continue

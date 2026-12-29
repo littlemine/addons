@@ -13,7 +13,8 @@ import {
 import { SourceMap } from 'node:module'
 import { connect } from 'node:net'
 import type { Duplex } from 'node:stream'
-import { basename, extname, join, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, resolve, sep } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
 
 export interface Game {
@@ -82,13 +83,20 @@ export function commandOf(root: string, wanted?: string): string[] | undefined {
         ? 'bun'
         : 'npm'
   const { dependencies, devDependencies } = JSON.parse(readFileSync(manifest, 'utf8'))
-  if ((dependencies || devDependencies) && !has('node_modules'))
+  // In a workspace they lie further up.
+  let at = root
+  while (!existsSync(join(at, 'node_modules')) && dirname(at) !== at) at = dirname(at)
+  if ((dependencies || devDependencies) && !existsSync(join(at, 'node_modules')))
     throw Error(`The packages of this game are not installed. Run "${by} install" in ${root} first.`)
   return [by, 'run', name]
 }
 
 /** A name in place of the number would be a page elsewhere that has found a way in. */
 const isOurs = ({ headers }: IncomingMessage) => /^127\.0\.0\.1:\d+$/.test(headers.host ?? '')
+
+const PLACE = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(:\d+)?(\/[^\s)'",;]*)?/
+/** So long a server that has named itself has time to answer with a page, in milliseconds. */
+const PATIENCE = 10_000
 
 /** Starts the project's command and waits for the address that it names. That may take minutes, if it prepares files. */
 function serve(
@@ -99,13 +107,21 @@ function serve(
   const [file, ...args] = command
   // In a group of its own, so that all that it starts ends with it.
   const detached = process.platform !== 'win32'
-  const env = { ...process.env, BROWSER: 'none', NO_COLOR: '1', FORCE_COLOR: undefined }
+  const env = {
+    ...process.env,
+    BROWSER: 'none',
+    NO_COLOR: '1',
+    FORCE_COLOR: undefined,
+    // Python keeps to itself for a long time what it writes to a pipe.
+    PYTHONUNBUFFERED: '1',
+  }
   const child = spawn(file!, args, {
     cwd: root,
     env,
     detached,
     shell: !detached,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    // Some servers end when nobody can write to them.
+    stdio: ['pipe', 'pipe', 'pipe'],
   })
   // However this process ends, short of being killed.
   const orphan = () => kill(child)
@@ -113,30 +129,50 @@ function serve(
   child.once('close', () => process.off('exit', orphan))
   return new Promise((done, fail) => {
     const said: string[] = []
+    const named = new Set<string>()
+    let settled = false
+    const settle = (address: string) => {
+      if (settled) return
+      settled = true
+      if (address.startsWith('http:')) return done({ from: new URL(address), child })
+      void end(child)
+      fail(
+        Error(
+          'The game is served over https, and the editor can only stand in front of http. Turn https off for this command.',
+        ),
+      )
+    }
+    /** The game's own API may name an address, too, and be the first. The game is the one that has a page. */
+    const ask = async (address: string) => {
+      while (!settled) {
+        const answer = await fetch(address).catch(() => undefined)
+        void answer?.body?.cancel()
+        if (answer?.ok && /html/.test(answer.headers.get('content-type') ?? '')) settle(address)
+        await sleep(300)
+      }
+    }
+    setTimeout(() => {
+      if (!named.size && !settled)
+        log('The editor waits for this command to name an address, such as http://localhost:3000.')
+    }, PATIENCE).unref()
     const hear = (data: string) => {
       for (const line of stripVTControlCharacters(data).split('\n')) {
         if (!line.trim()) continue
         said.push(line)
         log(line)
-        const found = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(:\d+)?[^\s)'"]*/.exec(
-          line,
-        )?.[0]
-        if (found?.startsWith('https:')) {
-          void end(child)
-          fail(
-            Error(
-              'The game is served over https, and the editor can only stand in front of http. Turn https off for this command.',
-            ),
-          )
-        } else if (found)
-          done({ from: new URL(found.replace(/\/\/(0\.0\.0\.0|\[::\])/, '//127.0.0.1')), child })
+        const found = PLACE.exec(line)?.[0].replace(/\/\/(0\.0\.0\.0|\[::\])/, '//127.0.0.1')
+        if (settled || !found || named.has(found)) continue
+        named.add(found)
+        void ask(found)
+        setTimeout(settle, PATIENCE, found).unref()
       }
     }
     for (const out of [child.stdout!, child.stderr!]) out.setEncoding('utf8').on('data', hear)
     child.on('error', () => fail(Error(`"${file}" was not found.`)))
-    child.on('close', code =>
-      fail(Error(`"${command.join(' ')}" ended (${code}):\n${said.slice(-12).join('\n')}`)),
-    )
+    child.on('close', code => {
+      settled = true
+      fail(Error(`"${command.join(' ')}" ended (${code}):\n${said.slice(-12).join('\n')}`))
+    })
   })
 }
 
@@ -184,6 +220,10 @@ export async function serveGame({
   })
   const server = createServer((request, response) => {
     if (!isOurs(request)) response.writeHead(403).end()
+    // One that keeps the game's files would go on giving out the old ones, and to the next game at this address as well.
+    // This one keeps nothing, and takes the place of one that is there already.
+    else if (request.headers['service-worker'] === 'script')
+      response.writeHead(200, { 'content-type': KINDS['.js'] }).end('self.skipWaiting()')
     else if (running) relay(running.from, request, response, fresh, framed)
     else files(root, request, response, fresh, framed)
   })
@@ -209,7 +249,10 @@ export async function serveGame({
       open.add(socket)
       socket.on('close', () => open.delete(socket))
     })
-  const at = await listen(server, port)
+  const at = await listen(server, port).catch(async e => {
+    if (running) await end(running.child)
+    throw e
+  })
   const first = running
     ? running.from.pathname + running.from.search
     : page === 'index.html'
@@ -273,6 +316,8 @@ function relay(from: URL, request: IncomingMessage, response: ServerResponse, fr
     const status = answer.statusCode ?? 502
     // Neither a way to another address nor a message about an error is the game's page.
     if (!page || status >= 300 || !out['content-type']?.startsWith('text/html')) {
+      // What the agent has changed must not come from the browser's own store.
+      if (!/immutable|no-store/.test(out['cache-control'] ?? '')) out['cache-control'] = 'no-cache'
       response.writeHead(status, out)
       answer.pipe(response)
       return

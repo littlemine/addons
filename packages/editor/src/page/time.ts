@@ -16,7 +16,8 @@ export interface Browser {
 
 interface Timer {
   at: number
-  every?: number
+  wait: number
+  every: boolean
   run(): void
 }
 
@@ -27,6 +28,8 @@ const MOST_READS = 4096
 
 /** In milliseconds. */
 const HAIR = 0.001
+/** A game that has not looked at its clock for so long waits for something else, such as a timer. */
+const LONG = 250
 
 export class Time {
   held = false
@@ -41,6 +44,8 @@ export class Time {
   /** Whether a picture is being drawn. What three.js asks the clock for then is not on the tape, as a tape leaves most
    *  pictures out. */
   drawing = () => false
+  /** Whether the page is still loading. */
+  loading = () => false
 
   private readonly browser: Browser
   private readonly frames = new Map<number, FrameRequestCallback>()
@@ -97,6 +102,8 @@ export class Time {
   /** Time stands still from here on, at the game's last look at it. Call it between two steps. */
   hold() {
     if (this.held) return
+    const now = tidy(this.browser.now() - this.away)
+    if (!this.given && now - this.latest > LONG) this.latest = now
     this.step = undefined
     this.held = true
     this.disarm()
@@ -120,13 +127,14 @@ export class Time {
   setTimer =
     (every: boolean) =>
     (f: unknown, ms?: unknown, ...args: unknown[]): number => {
-      const wait = Math.max(every ? 1 : 0, Number(ms) || 0)
+      // As browsers count it.
+      const wait = Math.max(every ? 1 : 0, Number(ms) | 0)
       const run = () => {
         if (typeof f === 'function') f.apply(globalThis, args)
         // biome-ignore lint/security/noGlobalEval: this is what a browser does with a timer that is a text.
         else globalThis.eval(String(f))
       }
-      this.timers.set(++this.ids, { at: this.now() + wait, every: every ? wait : undefined, run })
+      this.timers.set(++this.ids, { at: this.now() + wait, wait, every, run })
       this.arm()
       return this.ids
     }
@@ -169,13 +177,18 @@ export class Time {
   /** An event is about to reach the game. Returns the time that it happened at. */
   heard(event: Heard): number {
     const at = tidy(this.browser.now() - this.away)
+    const { step } = this
     this.open([2, at, [], event])
+    // The scripts of a page that is still loading are part of its start, wherever the pointer goes meanwhile.
+    if (step?.[0] === 3 && this.loading()) this.step = step
     return at
   }
 
-  private first(): [number, Timer] | undefined {
+  /** The timer that is due first, of those that were set for `wait` if that is given. */
+  private first(wait?: number): [number, Timer] | undefined {
     let found: [number, Timer] | undefined
-    for (const t of this.timers) if (!found || t[1].at < found[1].at) found = t
+    for (const t of this.timers)
+      if ((wait === undefined || t[1].wait === wait) && (!found || t[1].at < found[1].at)) found = t
     return found
   }
 
@@ -193,10 +206,11 @@ export class Time {
       () => {
         this.armed = undefined
         const at = tidy(this.browser.now() - this.away)
-        // Browsers may ring a little early.
-        if (!this.held && !this.given && this.rings(at)) {
-          this.open([1, at, []])
-          this.fire(at)
+        const due = this.first()
+        // Browsers may ring a little early. Each one is a task of its own, as in a browser.
+        if (!this.held && !this.given && due && this.rings(at)) {
+          this.open([1, at, [], due[1].wait])
+          this.ring(due, at)
           this.after?.()
         }
         this.arm()
@@ -205,22 +219,17 @@ export class Time {
     )
   }
 
-  /** Runs the timer that is due first. Each one is a task of its own, as in a browser. */
-  private fire(at: number) {
-    const next = this.first()
-    if (next && this.rings(at)) this.ring(next, at)
-  }
-
   private ring([id, timer]: [number, Timer], at: number) {
-    if (timer.every === undefined) this.timers.delete(id)
+    if (!timer.every) this.timers.delete(id)
     // Rings that nobody had time for are left out.
-    else timer.at += timer.every * Math.max(1, Math.ceil((at - timer.at) / timer.every))
+    else timer.at += timer.wait * Math.max(1, Math.ceil((at - timer.at) / timer.wait))
     this.safely(timer.run)
   }
 
   /** One more frame of the held game. It is a frame like all others, and on the tape like them, but hardly any time has
-   *  passed for it. Not none, as some games divide by that. */
+   *  passed for it. Not none, as some games divide by that. A game that waits for no frame gets none. */
   still() {
+    if (!this.frames.size) return
     this.latest += HAIR
     this.lastFrame += HAIR
     this.open([0, this.lastFrame, []])
@@ -236,9 +245,9 @@ export class Time {
     return this.frames.size > 0
   }
 
-  /** Whether a timer rings by then. */
-  rings(at = Infinity) {
-    const next = this.first()
+  /** Whether a timer rings by then, one that was set for `wait` if that is given. */
+  rings(at = Infinity, wait?: number) {
+    const next = this.first(wait)
     return !!next && next[1].at <= at + 0.5
   }
 
@@ -264,8 +273,8 @@ export class Time {
     this.given = { step, next: 0 }
     if (this.recording) this.steps.push(step)
     if (step[0] === 0) this.runFrames((this.lastFrame = step[1]))
-    else if (step[0] === 1) this.fire(step[1])
-    else if (step[3]) hear(step[3], step[1])
+    else if (step[0] === 2) hear(step[3], step[1])
+    else if (step[0] === 1 && this.rings(step[1], step[3])) this.ring(this.first(step[3])!, step[1])
     this.latest = Math.max(this.latest, step[1])
     this.after?.()
   }
@@ -274,11 +283,23 @@ export class Time {
    *  tape. Runs a timer that is due about then. */
   poll(by: number) {
     const next = this.first()
-    if (!next || next[1].at > by + 50) return
+    if (next && next[1].at <= by + 50) this.extra(next, by)
+  }
+
+  /** Runs a timer that is due by then and that the tape does not have, as the edited game has brought it along. `soon`:
+   *  whether the tape has one that was set for so long just ahead. Returns whether there was one. */
+  stray(by: number, soon: (wait: number) => boolean): boolean {
+    const due = [...this.timers].filter(([, t]) => t.at <= by + 0.5 && !soon(t.wait))
+    const [next] = due.sort((a, b) => a[1].at - b[1].at)
+    if (next) this.extra(next, by)
+    return !!next
+  }
+
+  private extra(next: [number, Timer], by: number) {
     const at = Math.max(this.latest, Math.min(by, next[1].at))
     const { given } = this
     this.before?.()
-    this.given = { step: [1, at, []], next: 0 }
+    this.given = { step: [1, at, [], next[1].wait], next: 0 }
     this.latest = at
     if (this.recording) this.steps.push(this.given.step)
     this.ring(next, at)

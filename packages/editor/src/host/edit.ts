@@ -18,6 +18,7 @@ export interface EditOptions {
   command?: string
   /** Hears what that command says. */
   log?(line: string): void
+  /** Each game has its own if none is named, as a browser keeps what a game saves by its address. */
   port?: number
   setup: Setup
   /** In place of the one that the setup names. */
@@ -57,7 +58,7 @@ function runs(process_: number): boolean {
   }
 }
 
-export async function edit({ target, command, log, port = 5270, setup, agent, home }: EditOptions) {
+export async function edit({ target, command, log, port: wanted, setup, agent, home }: EditOptions) {
   const path = realpathSync(target)
   const folder = statSync(path).isDirectory()
   const root = folder ? path : dirname(path)
@@ -66,7 +67,9 @@ export async function edit({ target, command, log, port = 5270, setup, agent, ho
     throw Error(
       `${root} has no "dev" command and no index.html. Name the folder that "npm run dev" works in, or a page.`,
     )
-  const id = `${basename(root)}-${createHash('sha256').update(root).digest('hex').slice(0, 8)}`
+  const hash = createHash('sha256').update(root).digest('hex').slice(0, 8)
+  const id = `${basename(root)}-${hash}`
+  const port = wanted ?? 5270 + 2 * (Number.parseInt(hash, 16) % 300)
   const place = home ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'threert-editor', id)
   const work = join(tmpdir(), 'threert-editor', id)
   mkdirSync(work, { recursive: true })

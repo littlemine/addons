@@ -13,7 +13,7 @@ const HELP = `threert-editor [game]     play a three.js game and change it by ta
   --command <name> another command of its package.json than "dev"
   --agent <name>   claude or codex: the command that you have signed in to
   --model <name>   the model that it should use
-  --port <number>  where the editor opens. The game gets the next one. 5270 if there is none.
+  --port <number>  where the editor opens. The game gets the next one. Without it, each game has its own.
   --no-open        do not open the browser
 
 Programs that the agent may run, such as one that makes models, are set up once in

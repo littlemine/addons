@@ -44,6 +44,8 @@ export class Sight {
   /** Looks the other way, and then from far away, and compares. */
   private asks(free: FreeCamera): boolean {
     const { scene } = free.view
+    // What has passed since the game's last frame is over with this one.
+    this.frame(undefined)
     const stood = placesOf(scene)
     this.frame(undefined)
     const stands = placesOf(scene)

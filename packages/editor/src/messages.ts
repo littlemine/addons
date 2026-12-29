@@ -54,8 +54,11 @@ export interface Moment {
 }
 
 /** One thing that the game did: a frame (0), a timer (1), an event (2) or its start (3), at a time, with every look that
- *  it took at the clock. */
-export type Step = [kind: 0 | 1 | 2 | 3, at: number, reads: number[], event?: Heard]
+ *  it took at the clock. A timer is known by how long it had been set for. */
+export type Step =
+  | [kind: 0 | 3, at: number, reads: number[]]
+  | [kind: 1, at: number, reads: number[], wait: number]
+  | [kind: 2, at: number, reads: number[], event: Heard]
 /** An event as the game heard it. */
 export interface Heard {
   type: string
@@ -72,8 +75,9 @@ export interface Tape {
   epoch: number
   store: [local: Record<string, string>, session: Record<string, string>]
   steps: Step[]
-  /** How many objects had been put into scenes, and how many random numbers drawn, before a step. */
-  signs: [step: number, objects: number, chances: number][]
+  /** How many objects had been put into scenes, how many random numbers drawn, and in how many places the game listened
+   *  for a hand, before a step. */
+  signs: [step: number, objects: number, chances: number, ears: number][]
   /** Where the creator was when the tape ended. */
   end?: { time?: number; game?: number[]; free?: number[]; zoom?: number }
 }
@@ -92,8 +96,6 @@ export type ToGame =
   | { do: 'unpin'; n?: number; next?: number }
   | { do: 'pack'; models?: boolean; tape?: boolean }
 
-/** An outline on the window, as x and y in pixels, one after the other. */
-export type Outline = number[]
 export interface Pack {
   moment: Moment
   tape?: Tape
@@ -107,7 +109,8 @@ export type FromGame =
   | { is: 'going' }
   | { is: 'free'; roamed: boolean }
   | { is: 'pin'; pin: Pin; picture?: string }
-  | { is: 'marks'; pins: { n: number; at?: [number, number]; outline?: Outline }[] }
+  /** Where the marks are on the window, as far as they are in sight. */
+  | { is: 'marks'; pins: { n: number; x: number; y: number }[] }
   | { is: 'pack'; pack: Pack }
   | { is: 'returning'; part: number }
   /** The reloaded game stands at the end of its tape. `off`: how far its camera is from where it was. `missed`: how often
@@ -141,6 +144,8 @@ export interface Wish {
   marks?: number
   /** What is still wrong with it. */
   open?: string[]
+  /** It was finished once and goes on. Until that is finished too, a step back leads there. */
+  finished?: boolean
 }
 export interface State {
   project: string
@@ -160,8 +165,16 @@ export type Action =
   | { do: 'redo'; id: number }
   /** `picture`: what the creator saw where it ends. */
   | { do: 'tape'; tape?: Tape; picture?: string }
-  /** The game of this load is up. `off`: as in `back`. `picture`: what it shows there. */
-  | { do: 'loaded'; load: number; errors: string[]; off?: number; picture?: string }
+  /** The game of this load is up. `off` and `missed`: as in `back`. `picture`, `words`: what it shows there. */
+  | {
+      do: 'loaded'
+      load: number
+      errors: string[]
+      off?: number
+      missed?: number
+      picture?: string
+      words?: string
+    }
 
 /** A camera that is further away than this from where it was, in the game's units, is somewhere else. */
 export const NEAR = 0.5

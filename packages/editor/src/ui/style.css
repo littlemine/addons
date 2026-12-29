@@ -70,12 +70,6 @@ button.quiet:hover {
 .held #marks {
   visibility: visible;
 }
-#marks polygon {
-  fill: #e6007a14;
-  stroke: var(--pen);
-  stroke-width: 2;
-  stroke-linejoin: round;
-}
 #marks circle {
   fill: var(--pen);
   stroke: #fff;

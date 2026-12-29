@@ -49,14 +49,17 @@ interface Press {
 
 const isWindow = (t: EventTarget | null) => !!t && !(t as Partial<Node>).nodeType
 
+/** The elements of its kind that lie in the same one. With a new text or bar on the page, its place among them stays. */
+const twins = (el: Element) => [...el.parentElement!.children].filter(e => e.localName === el.localName)
+
 /** Finds an element again on the page of another run: by its id, or by its place among its siblings. */
 export function placeOf(target: EventTarget | null): string {
   if (!target || isWindow(target)) return 'window'
   if (target === document) return 'document'
-  const steps: number[] = []
+  const steps: string[] = []
   for (let at = target as Element | null; at; at = at.parentElement) {
     if (at.id && document.getElementById(at.id) === at) return [`#${at.id}`, ...steps].join(' ')
-    if (at.parentElement) steps.unshift([...at.parentElement.children].indexOf(at))
+    if (at.parentElement) steps.unshift(`${at.localName}:${twins(at).indexOf(at)}`)
   }
   return ['html', ...steps].join(' ')
 }
@@ -66,8 +69,16 @@ export function at(place: string): EventTarget | undefined {
   const [root, ...steps] = place.split(' ')
   let el: Element | null | undefined =
     root === 'html' ? document.documentElement : document.getElementById(root!.slice(1))
-  for (const n of steps) el = el?.children[Number(n)]
+  for (const step of steps) {
+    const [name, n] = step.split(':')
+    el = [...(el?.children ?? [])].filter(e => e.localName === name)[Number(n)]
+  }
   return el ?? undefined
+}
+/** Whether an event of a tape can happen again. Nobody but the creator can choose a file of theirs. */
+export function reaches({ on, value }: Heard): boolean {
+  const el = at(on)
+  return !!el && !(value !== undefined && (el as Partial<HTMLInputElement>).type === 'file')
 }
 
 const pick = (e: object, names: string[]) => {
@@ -225,6 +236,11 @@ export class Input {
     if (fill)
       Element.prototype.requestFullscreen = function (...args) {
         return input.held ? Promise.resolve() : fill.apply(this, args)
+      }
+    const { exitFullscreen: leave } = Document.prototype
+    if (leave)
+      Document.prototype.exitFullscreen = function () {
+        return input.held && !this.fullscreenElement ? Promise.resolve() : leave.call(this)
       }
   }
 

@@ -107,7 +107,21 @@ const side = h(
   note,
   h('footer', {}, chips, words, h('div', { class: 'row' }, h('span', { id: 'hint' }), send)),
 )
-const cover = h('div', { id: 'cover', role: 'status' })
+const far = h('span')
+const bar = h('progress', { max: 1 })
+const halt = h('button', { class: 'quiet', onclick: () => void act({ do: 'stop' }) }, 'Stop the change')
+const cover = h(
+  'div',
+  { id: 'cover', role: 'status' },
+  h(
+    'div',
+    {},
+    far,
+    bar,
+    h('button', { class: 'quiet', onclick: () => void load(false) }, 'Start from the beginning'),
+    halt,
+  ),
+)
 document.body.append(game, svg, side, fold, cover, pill)
 
 // ---- To and from the game ----
@@ -133,14 +147,11 @@ const pack = (what: { models?: boolean; tape?: boolean } = {}) =>
     }
     post({ do: 'pack', ...what })
   })
-/** Marks go on counting for as long as it is the same wish. While the game looks at a click, it must not be told anything
- *  that it knows already. */
+/** Marks go on counting, so that no two in the talk have the same number. While the game looks at a click, it must not
+ *  be told anything that it knows already. */
 let counted = 0
 const count = (anew = false) => {
-  const next = Math.max(
-    freeMark(current(state) ?? (on ? goesOn(state) : undefined)),
-    ...[...pins.keys()].map(n => n + 1),
-  )
+  const next = Math.max(freeMark(state.wishes.at(-1)), ...[...pins.keys()].map(n => n + 1))
   if (anew || (!pins.size && next !== counted)) post({ do: 'unpin', next })
   counted = next
 }
@@ -183,8 +194,21 @@ addEventListener('message', e => {
 let turn = 0
 let leaving = false
 let started = false
+/** The page in the frame has said something since it was opened. */
+let spoken = false
 let errors: string[] = []
 let watching: ReturnType<typeof setTimeout> | undefined
+const rest = () => {
+  clearTimeout(watching)
+  watching = undefined
+}
+const look = (ms: number) => {
+  rest()
+  watching = setTimeout(() => {
+    watching = undefined
+    void up()
+  }, ms)
+}
 /** How to get back to where the creator was, and whether there is something newer to get back to. */
 let kept: Pack | undefined
 let fresh = true
@@ -195,15 +219,16 @@ let lost = false
 async function load(back = true) {
   const mine = ++turn
   leaving = true
-  clearTimeout(watching)
-  if (back && fresh) kept = (await pack({ tape: true })) ?? kept
+  rest()
+  const now = back && fresh ? await pack({ tape: true }) : undefined
+  if (now) kept = now
   if (!back) kept = undefined
   // A game out of sight gets no frames.
   while (document.hidden)
     await new Promise(done => addEventListener('visibilitychange', done, { once: true }))
   if (mine !== turn) return
   fresh = !back
-  lost = started = held = roamed = false
+  lost = started = spoken = held = roamed = false
   errors = []
   // What the creator has marked meanwhile is for their next words.
   if (!back) pins.clear()
@@ -215,7 +240,8 @@ async function load(back = true) {
   returning = kept?.tape ? 0 : undefined
   cover.style.backgroundImage = kept?.picture ? `url(${kept.picture})` : ''
   show()
-  await act({ do: 'tape', tape: kept?.tape, picture: kept?.picture })
+  // One from before an earlier try is not what they have seen last.
+  await act({ do: 'tape', tape: kept?.tape, picture: now?.picture })
   if (mine !== turn) return
   leaving = false
   const old = game
@@ -228,7 +254,8 @@ async function load(back = true) {
 /** The script of a page that comes up at all has spoken before the page is complete. */
 const watch = () =>
   game.addEventListener('load', () => {
-    if (started) return
+    // It may go to another page of its own by itself, more than once.
+    if (spoken) return void (spoken = false)
     returning = undefined
     // Without a game there is only the talk.
     lost = held = true
@@ -245,23 +272,22 @@ function here(back: boolean) {
     if (returning !== undefined && !back)
       notice = 'The game has loaded itself again. It starts from the beginning.'
   }
-  started = true
+  started = spoken = true
   count(true)
   if (back) return
   fresh = true
   returning = undefined
-  clearTimeout(watching)
-  watching = setTimeout(() => void up(), WATCHED)
+  look(WATCHED)
 }
 
 function wrong(text: string) {
   if (errors.length < 50) errors.push(text)
-  clearTimeout(watching)
-  if (returning === undefined) watching = setTimeout(() => void up(), started ? WATCHED : 0)
+  // The first of many counts. Some games have one in every frame.
+  if (returning === undefined && !(started && watching)) look(started ? WATCHED : 0)
 }
 
 /** The game is there, with these errors so far. */
-const up = (more: { off?: number; picture?: string } = {}) =>
+const up = (more: { off?: number; missed?: number; picture?: string; words?: string } = {}) =>
   act({ do: 'loaded', load: state.load, errors: errors.splice(0), ...more })
 
 async function arrived(off: number | undefined, missed: number) {
@@ -272,11 +298,12 @@ async function arrived(off: number | undefined, missed: number) {
     notice = `The game went another way this time. Its camera is ${off!.toFixed(1)} away from where it was.`
   else if (missed)
     notice = 'The game went another way this time. Some of what you clicked or typed is not there any more.'
-  const { picture } = (await pack()) ?? {}
+  const { picture, moment } = (await pack()) ?? {}
   if (mine !== turn) return
   returning = undefined
+  if (kept && picture && !lost) kept.picture = picture
   show()
-  await up({ off, picture: lost ? undefined : picture })
+  await up({ off, missed, picture: lost ? undefined : picture, words: moment?.words })
 }
 
 // ---- The host ----
@@ -296,11 +323,22 @@ async function act(action: Action) {
 }
 
 const host = new EventSource(`/state?key=${window.__key}`)
+/** The browser goes on trying by itself. */
+let gone = false
+host.onerror = () => {
+  gone = true
+  show()
+}
 host.addEventListener('over', () => {
   host.close()
+  // Whatever this window still waits for is the other one's now.
+  turn++
+  rest()
+  packed?.()
   document.body.replaceChildren(h('p', { id: 'over' }, 'The editor is open in another window now.'))
 })
 host.onmessage = e => {
+  gone = false
   const before = state
   state = JSON.parse(e.data) as State
   if (current(before) && !current(state) && !held) answered = true
@@ -324,13 +362,12 @@ async function say(choice?: string) {
   if (busy() || (wish && wish.stage !== 'asking') || (!text.trim() && !pins.size)) return
   sending = true
   reading = false
+  // Whatever they do while the game is written down belongs to what they say next.
+  const all = [...pins.values()]
+  const mine = { pins: all.map(a => a.pin), pictures: all.flatMap(a => a.picture ?? []).slice(0, 8), on }
   show()
   const p = await pack({ models: state.models })
-  const all = [...pins.values()]
-  const pictures = all.flatMap(({ picture }) => picture ?? []).slice(0, 8)
-  if (
-    await act({ do: 'say', text: text.trim() || 'Here.', pins: all.map(a => a.pin), pictures, pack: p, on })
-  ) {
+  if (await act({ do: 'say', text: text.trim() || 'Here.', ...mine, pack: p })) {
     if (choice === undefined && words.value.startsWith(written))
       words.value = words.value.slice(written.length).trimStart()
     on = false
@@ -359,24 +396,18 @@ words.addEventListener('keydown', e => {
 addEventListener('keydown', e => {
   if (e.code !== 'Backquote' || e.target === words) return
   e.preventDefault()
+  if (leaving || returning !== undefined) return
   tell(held ? 'go' : 'hold')
 })
 
 // ---- What is seen ----
 function draw({ pins: placed }: Extract<FromGame, { is: 'marks' }>) {
-  const parts: Element[] = []
-  for (const { n, at, outline } of placed) {
-    if (outline) {
-      const line = document.createElementNS(svg.namespaceURI, 'polygon')
-      line.setAttribute('points', outline.join(' '))
-      parts.push(line)
-    }
-    if (!at) continue
+  const parts = placed.map(({ n, x, y }) => {
     const g = document.createElementNS(svg.namespaceURI, 'g')
-    g.setAttribute('transform', `translate(${at[0]} ${at[1]})`)
+    g.setAttribute('transform', `translate(${Number(x)} ${Number(y)})`)
     g.innerHTML = `<circle r="5"/><path d="M4 -4 L12 -12"/><circle cx="20" cy="-20" r="13"/><text x="20" y="-20">${Number(n)}</text>`
-    parts.push(g)
-  }
+    return g
+  })
   svg.replaceChildren(...parts)
 }
 
@@ -429,11 +460,11 @@ function wishOf(wish: Wish) {
     buttons.push(
       h('button', { class: 'quiet', 'aria-pressed': String(on), onclick: goOn }, 'Go on with this'),
     )
-  if (changes.length && !now) {
+  if ((changes.length || wish.finished) && !now) {
     const step = () => busy() || void act({ do: wish.undone ? 'redo' : 'undo', id })
-    buttons.push(
-      h('button', { class: 'quiet', disabled: !free, onclick: step }, wish.undone ? 'Bring back' : 'Undo'),
-    )
+    // Of one that was finished before, only what has come since is taken back.
+    const way = wish.undone ? 'Bring back' : wish.finished ? 'Undo this round' : 'Undo'
+    buttons.push(h('button', { class: 'quiet', disabled: !free, onclick: step }, way))
   }
   const paths = changes.map(({ path, kind }) =>
     h('div', { class: 'path' }, path, kind === 'changed' ? '' : ` (${kind})`),
@@ -493,26 +524,17 @@ function show() {
       : 'What should be different? Click things in the game to point at them.'
   send.textContent = asking ? 'Answer' : 'Send'
   send.disabled = !!works || busy()
-  note.textContent = notice
+  note.textContent = gone ? 'The editor has ended. Start it again in the terminal.' : notice
   document.querySelector('#hint')!.textContent = works
     ? 'You can play on meanwhile.'
     : `${state.agent} changes the game’s own files.`
-  cover.replaceChildren(
-    h(
-      'div',
-      {},
-      h(
-        'span',
-        {},
-        returning
-          ? `Playing back to where you were: ${Math.round(returning * 100)} %`
-          : 'Loading the changed game',
-      ),
-      h('progress', { max: 1, value: returning || undefined }),
-      h('button', { class: 'quiet', onclick: () => void load(false) }, 'Start from the beginning'),
-      works && h('button', { class: 'quiet', onclick: () => void act({ do: 'stop' }) }, 'Stop the change'),
-    ),
-  )
+  // Its buttons stay the same ones, as a click on one that is replaced meanwhile is lost.
+  far.textContent = returning
+    ? `Playing back to where you were: ${Math.round(returning * 100)} %`
+    : 'Loading the changed game'
+  if (returning) bar.value = returning
+  else bar.removeAttribute('value')
+  halt.hidden = !works
   chips.replaceChildren(
     ...[...pins].map(([n, { pin, picture }]) =>
       h(

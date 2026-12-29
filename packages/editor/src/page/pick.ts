@@ -19,7 +19,7 @@ import { Matrix3 } from 'three/src/math/Matrix3.js'
 import { Matrix4 } from 'three/src/math/Matrix4.js'
 import { Sphere } from 'three/src/math/Sphere.js'
 import { Vector3 } from 'three/src/math/Vector3.js'
-import type { Outline, Pin, Thing, Triple } from '../messages.ts'
+import type { Pin, Thing, Triple } from '../messages.ts'
 import type { FreeCamera } from './camera.ts'
 import { depthsAt } from './depth.ts'
 import type { Made } from './made.ts'
@@ -38,6 +38,7 @@ export interface Hit {
 
 type Place = [x: number, y: number]
 type Look = Uint8ClampedArray[]
+type Numbers = ArrayLike<number> | null
 
 const SKY = 1
 const ADDITIVE = 2
@@ -351,8 +352,11 @@ export class Picker {
     const sky = object && materialsOf(object).every(isSky)
     const hits = sky ? [] : all.filter(h => !h.glow)
     if (object && !sky) {
-      const at = hits.findIndex(h => h.object === object)
-      const [known] = at < 0 ? this.alone(camera, object, x, y) : hits.splice(at, 1)
+      const own = hits.filter(h => h.object === object)
+      const off = (h: Hit) => (point ? h.point.distanceTo(point) : 0)
+      // Of many, a shader may hide some that are in front of the one in the picture.
+      const [known] = (own.length ? own : this.alone(camera, object, x, y)).sort((a, b) => off(a) - off(b))
+      if (own.length) hits.splice(hits.indexOf(known!), 1)
       const { count } = object as InstancedMesh
       // If nothing can say where the surface is, it is as far away as the middle of the thing.
       const box = boxOf(object)
@@ -415,26 +419,6 @@ export class Picker {
       by,
     }
   }
-
-  /** A line around a thing on the window. */
-  outline(camera: FreeCamera, { object, instance }: Pick<Hit, 'object' | 'instance'>): Outline | undefined {
-    const { left, top, width, height } = camera.view.renderer.domElement.getBoundingClientRect()
-    const mesh = object as Mesh
-    const position = mesh.geometry?.attributes?.position
-    if (!position || isBare(object) || (instance === undefined && (object as InstancedMesh).isInstancedMesh))
-      return
-    const { matrix, first, last } = partOf(object, instance)
-    const points: [number, number][] = []
-    const step = Math.ceil((last - first) / SAMPLES)
-    const v = new Vector3()
-    for (let i = first; i < last; i += step) {
-      if (mesh.getVertexPosition && instance === undefined) mesh.getVertexPosition(i, v as never)
-      else v.fromBufferAttribute(position as never, i)
-      const p = camera.project(v.applyMatrix4(matrix))
-      if (p) points.push([left + p[0] * width, top + p[1] * height])
-    }
-    return points.length > 2 ? around(points) : undefined
-  }
 }
 
 const trianglesOf = (o: Object3D) => {
@@ -445,11 +429,8 @@ const trianglesOf = (o: Object3D) => {
 /** Whether the game has given its shape away. Some do, once it is on the graphics card. */
 export function isBare(o: Object3D): boolean {
   const { position } = (o as Mesh).geometry?.attributes ?? {}
-  const { array = [] } =
-    (position as unknown as { data?: { array: ArrayLike<number> } })?.data ??
-    (position as { array?: ArrayLike<number> }) ??
-    {}
-  return !!position?.count && !array.length
+  const { data, array = data?.array } = (position ?? {}) as { data?: { array: Numbers }; array?: Numbers }
+  return !!position?.count && !array?.length
 }
 
 /** A sphere around it in the world, if one is known or can be made. */
@@ -556,22 +537,4 @@ export function boxOf(object: Object3D, instance?: number): Box3 {
   for (let i = 0; i < Math.min(mesh.count, 2000); i++)
     all.union(box.clone().applyMatrix4(partOf(object, i).matrix))
   return all
-}
-
-/** The hull of points in the plane, by Andrew's monotone chain (Information Processing Letters 9, 1979). */
-export function around(points: [number, number][]): Outline {
-  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  const half = (list: [number, number][]) => {
-    const out: [number, number][] = []
-    for (const p of list) {
-      while (out.length > 1) {
-        const [a, b] = [out.at(-2)!, out.at(-1)!]
-        if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break
-        out.pop()
-      }
-      out.push(p)
-    }
-    return out.slice(0, -1)
-  }
-  return [...half(sorted), ...half(sorted.reverse())].flat().map(v => Math.round(v * 10) / 10)
 }

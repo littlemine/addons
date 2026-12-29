@@ -34,8 +34,8 @@ export class Sound {
   private ahead = 0
   private now = () => 0
   private readonly rest = window.AudioContext?.prototype.suspend
-  /** The game puts a sound together ahead of time. Nobody hears that, and it has a clock of its own. */
-  private offline = false
+  /** The game puts sounds together ahead of time. Nobody hears that, and they have clocks of their own. */
+  private readonly offline = new Set<BaseAudioContext>()
 
   constructor() {
     const sound = this
@@ -56,8 +56,9 @@ export class Sound {
     if (Offline) {
       window.OfflineAudioContext = new Proxy(Offline, {
         construct(_, args, target) {
-          sound.offline = true
-          return Reflect.construct(Offline, args, target)
+          const context = Reflect.construct(Offline, args, target) as OfflineAudioContext
+          sound.offline.add(context)
+          return context
         },
       })
       wrap(
@@ -65,7 +66,7 @@ export class Sound {
         'startRendering',
         real =>
           function (...args) {
-            sound.offline = false
+            sound.offline.delete(this as OfflineAudioContext)
             return real.apply(this, args)
           },
       )
@@ -164,7 +165,10 @@ export class Sound {
         method,
         real =>
           function (...args) {
-            if (sound.offline) return real.apply(this, args)
+            // A parameter does not say whose it is.
+            const { context } = this as Partial<AudioNode>
+            if (context ? !(context instanceof AudioContext) : sound.offline.size)
+              return real.apply(this, args)
             // At one moment there can be no curve. What it ends with is what counts.
             if (sound.quiet && method === 'setValueCurveAtTime')
               return (this as AudioParam).setValueAtTime(Array.from(args[0] as number[]).at(-1) ?? 0, 0)

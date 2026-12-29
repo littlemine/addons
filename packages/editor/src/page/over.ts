@@ -35,7 +35,8 @@ export function over(x: number, y: number, game: Element | undefined): string | 
   const all = document.elementsFromPoint(x, y)
   document.adoptedStyleSheets = sheets
   const at = all.indexOf(game ?? document.querySelector('canvas')!)
-  const el = all.slice(0, Math.max(0, at)).find(shows)
+  // Beside the picture, or before there is one, there is only the page.
+  const el = (at < 0 ? all : all.slice(0, at)).find(shows)
   if (!el) return
   const path: string[] = []
   for (let e: Element | null = el; e && e !== document.body && path.length <= AROUND; e = e.parentElement)

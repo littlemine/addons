@@ -10,7 +10,9 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { get } from 'node:http'
@@ -146,6 +148,51 @@ test('what the project makes anew all the time does not stand in the way of undo
   assert.deepEqual([game.read('a.js'), game.read('made/list.js')], ['1', '3'])
 })
 
+test('a repository around the project that leaves it out says nothing about its files', t => {
+  const { root, put, read } = folder(t, { '.gitignore': 'game/', 'game/a.js': '1' })
+  execFileSync('git', ['init'], { cwd: root, stdio: 'ignore' })
+  const history = new History(join(root, 'game'), folder(t).root)
+  put('game/a.js', '2')
+  history.keep(1)
+  put('game/a.js', 'the creator’s own')
+  assert.throws(() => history.undo(1), Conflict)
+  assert.equal(read('game/a.js'), 'the creator’s own')
+})
+
+test('a folder in the place of a file, and a file that is gone already, do not stand in the way of undo', t => {
+  const game = folder(t, { 'car.js': '1' })
+  const history = new History(game.root, folder(t).root)
+  rmSync(join(game.root, 'car.js'))
+  game.put('car.js/wheel.js', '1')
+  game.put('horn.js', '1')
+  history.keep(1)
+  rmSync(join(game.root, 'horn.js'))
+  history.undo(1)
+  assert.deepEqual([readdirSync(game.root), game.read('car.js')], [['car.js'], '1'])
+})
+
+test('a file where a folder has to be again stops an undo before it begins', t => {
+  const game = folder(t, { 'a.js': '1', 'car/wheel.js': '1' })
+  const history = new History(game.root, folder(t).root)
+  game.put('a.js', '2')
+  rmSync(join(game.root, 'car'), { recursive: true })
+  history.keep(1)
+  game.put('car', 'the creator’s own')
+  assert.throws(() => history.undo(1), Conflict)
+  assert.deepEqual([game.read('a.js'), game.read('car')], ['2', 'the creator’s own'])
+})
+
+test('a file that is taken back is a new one for a server that goes by its time', t => {
+  const game = folder(t, { 'a.js': '1' })
+  const old = new Date(Date.now() - 3600e3)
+  utimesSync(join(game.root, 'a.js'), old, old)
+  const history = new History(game.root, folder(t).root)
+  game.put('a.js', '2')
+  history.keep(1)
+  history.undo(1)
+  assert.ok(Date.now() - statSync(join(game.root, 'a.js')).mtimeMs < 60e3)
+})
+
 test('a name that is only written differently now is still the same work', t => {
   const game = folder(t, { 'src/Player.js': '1' })
   const history = new History(game.root, folder(t).root)
@@ -239,6 +286,7 @@ test('a plain page is served with the script, and nothing outside its folder is'
   assert.equal((await ask('/.env'))[0], 404)
   assert.equal((await ask('/link.txt'))[0], 404)
   assert.equal((await ask('/%'))[0], 400)
+  assert.deepEqual(await ask('/a%20b.js', { 'service-worker': 'script' }), [200, 'self.skipWaiting()'])
   assert.equal(await game.source(`${game.url}a%20b.js:2:1`), 'a b.js:2')
   assert.equal(await game.source('http://127.0.0.1:9/a.js:2:1'), undefined)
   assert.equal(readFileSync(join(root, 'index.html'), 'utf8'), '<head></head>')
@@ -266,7 +314,13 @@ test('a project is served by its own command, wherever its page is', async t => 
         r.end(page ? '<head></head>' : ${JSON.stringify(served)})
       })
       server.on('upgrade', (q, s) => s.end('HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n' + q.headers.origin))
-      server.listen(0, '127.0.0.1', () => console.log('\\x1b[32mLocal\\x1b[0m: http://localhost:' + server.address().port + '/walk/'))`,
+      const scores = require('node:http').createServer((q, r) => r.writeHead(200, { 'content-type': 'application/json' }).end('[]'))
+      // Its other server is up first. Some also end when nobody can write to them.
+      process.stdin.on('end', () => process.exit()).resume()
+      scores.listen(0, '127.0.0.1', () => {
+        console.log('Scores at http://localhost:' + scores.address().port + '.')
+        server.listen(0, '127.0.0.1', () => console.log('\\x1b[32mLocal\\x1b[0m: http://localhost:' + server.address().port + '/walk/'))
+      })`,
     'other/world.ts': 'let a: string\nlet b: string\n',
     'walk/world.ts': 'let a: number\nlet b: number\n',
   })
@@ -289,6 +343,8 @@ test('a project is served by its own command, wherever its page is', async t => 
       [302, '<p>'],
       'the script waits for the real page',
     )
+    const kept = (await fetch(new URL('/world.ts', game.url))).headers.get('cache-control')
+    assert.equal(kept, 'no-cache', 'the browser asks again whether a script is still the same')
     const from = async origin => (await text(new URL('/from', game.url), { origin }))[1]
     assert.equal(await from('https://example.com'), 'https://example.com')
     assert.match(await from(new URL(game.url).origin), /^http:\/\/localhost:\d+$/)
@@ -385,6 +441,15 @@ test('a command that does not get there says why', async t => {
   assert.equal(commandOf(folder(t).root), undefined)
 })
 
+test('the packages of a workspace lie further up', t => {
+  const { root, put } = folder(t, {
+    'games/car/package.json': '{"scripts":{"dev":"vite"},"dependencies":{"three":"*"}}',
+  })
+  assert.throws(() => commandOf(join(root, 'games/car')), /not installed/)
+  put('node_modules/three/package.json', '{}')
+  assert.deepEqual(commandOf(join(root, 'games/car')), ['npm', 'run', 'dev'])
+})
+
 test('programs come from the creator’s own setup, never from the game', t => {
   const game = folder(t, { 'threert-editor.json': '{}', 'tool.sh': '' }).root
   const own = folder(t)
@@ -470,6 +535,29 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
   assert.deepEqual(second.slice(-3), ['resume', 'thread-1', '-'])
   // Whatever follows a picture is taken for another one, up to the next option.
   assert.match(second[second.lastIndexOf('-i') + 2], /^--/)
+})
+
+test('what Codex says about its failure reaches the creator', async t => {
+  const { root, put } = folder(t)
+  put(
+    'codex',
+    `#!${process.execPath}
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread-1' }))
+console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'You have hit your limit.' } }))
+process.exitCode = 1`,
+  )
+  chmodSync(join(root, 'codex'), 0o755)
+  const { PATH } = process.env
+  process.env.PATH = `${root}${delimiter}${PATH}`
+  t.after(() => (process.env.PATH = PATH))
+  const agent = new Codex(
+    { agent: 'codex', programs: [] },
+    { root, work: join(root, 'work'), instructions: '' },
+  )
+  await assert.rejects(
+    agent.turn({ text: 'One.', pictures: [] }, () => {}),
+    /You have hit your limit\./,
+  )
 })
 
 test('files that cannot be read are found before the game is loaded', async t => {

@@ -4,6 +4,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { BufferAttribute } from 'three/src/core/BufferAttribute.js'
 import { BufferGeometry } from 'three/src/core/BufferGeometry.js'
 import { Color } from 'three/src/math/Color.js'
+import { Group } from 'three/src/objects/Group.js'
 import { Mesh as One } from 'three/src/objects/Mesh.js'
 import { isBare, partOf } from './pick.ts'
 
@@ -66,7 +67,13 @@ export async function modelOf(clicked: Object3D, instance?: number): Promise<str
     model = new One(alone(many.geometry, part) as never, material as never) as never
     model.name = `${clicked.name || clicked.type} ${instance}`
     model.applyMatrix4(part.matrix as never)
-  } else model = whole(clicked)
+  } else {
+    // As it stands in the world: what it hangs on may turn it or make it larger. It stays where it is in the game's tree.
+    const root = whole(clicked)
+    model = new Group() as never
+    model.children.push(root)
+    if (root.parent) model.applyMatrix4(root.parent.matrixWorld)
+  }
   let corners = 0
   model.traverse(o => void (isMesh(o) && !isMany(o) && (corners += o.geometry.attributes.position!.count)))
   if (!corners || corners > MOST) return

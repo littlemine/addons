@@ -143,7 +143,8 @@ test('a tape brings the same game to the same moment', async () => {
     repeat: step => again.repeat(step, second.key),
     ready: () => true,
     begun: () => again.waiting || again.rings(),
-    signs: () => [0, 0],
+    stray: again.stray.bind(again),
+    signs: () => [0, 0, 0],
     left: () => again.left,
     life: () => 0,
     poll() {},
@@ -177,7 +178,14 @@ test('a tape says when what was clicked is not there any more', async () => {
     {
       repeat: step => done.push(step[3]?.on ?? step[0]),
       ready: ([kind, , , event]) => kind !== 1 && event?.on !== '#gone',
-      ...{ begun: () => true, signs: () => [0, 0], left: () => 0, life: () => 0, now: () => (clock += 50) },
+      ...{
+        begun: () => true,
+        signs: () => [0, 0, 0],
+        stray: () => false,
+        left: () => 0,
+        life: () => 0,
+        now: () => (clock += 50),
+      },
       ...{
         poll() {},
         draw() {},
@@ -207,11 +215,126 @@ test('a game that waits for its first click gets it', async () => {
     {
       repeat: step => done.push(step[0]),
       ready: ([kind]) => kind === 2 || done.length > 0,
-      ...{ begun: () => false, signs: () => [0, 0], left: () => 0, life: () => 0, now: () => (clock += 50) },
+      ...{
+        begun: () => false,
+        signs: () => [0, 0, 0],
+        stray: () => false,
+        left: () => 0,
+        life: () => 0,
+        now: () => (clock += 50),
+      },
       ...{ poll() {}, draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
     },
   )
   assert.deepEqual([done, through], [[2, 0], 3])
+})
+
+/** Plays a tape for a game whose clock only this moves. */
+const replay = (tape, game) => {
+  let clock = 0
+  const nothing = async () => {}
+  return playBack(tape, {
+    ...{ begun: () => true, ready: () => true, repeat() {}, stray: () => false, signs: () => [0, 0, 0] },
+    ...{ left: () => 0, life: () => 0, now: () => (clock += 50) },
+    ...{ poll() {}, draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
+    ...game,
+  })
+}
+
+test('a timer of a tape is known by how long it was set for', async () => {
+  const b = browser()
+  const run = (time, seen, more) => {
+    if (more) time.setTimer(false)(() => seen.push('new'), 30)
+    time.setTimer(false)(() => seen.push('late'), 50)
+    time.setTimer(false)(() => seen.push('later'), 70)
+  }
+  const time = new Time(b.host)
+  const first = []
+  run(time, first)
+  b.pass(100)
+  time.hold()
+  assert.deepEqual(first, ['late', 'later'])
+  assert.deepEqual(
+    time.steps.filter(s => s[0] === 1).map(s => s[3]),
+    [50, 70],
+  )
+  const again = new Time(browser().host)
+  again.begin(time.steps[0])
+  const second = []
+  run(again, second, true)
+  await replay(
+    { steps: time.steps, signs: [] },
+    {
+      repeat: step => again.repeat(step, () => {}),
+      ready: ([, at, , wait]) => again.rings(at, wait),
+      stray: again.stray.bind(again),
+    },
+  )
+  // One that the edited game has brought along rings, too, and in no other one's place.
+  assert.deepEqual(second, ['new', 'late', 'later'])
+})
+
+test('a timer that is a moment early is left to the tape', async () => {
+  const asked = []
+  const steps = [
+    [3, 0, []],
+    [0, 100, []],
+    [1, 200, [], 90],
+    [0, 900, []],
+  ]
+  await replay({ steps, signs: [] }, { stray: (by, soon) => asked.push([by, soon(90), soon(40)]) < 0 })
+  assert.deepEqual(asked, [
+    [100, true, false],
+    [200, true, false],
+    [900, false, false],
+    [900, false, false],
+  ])
+})
+
+test('a hand waits until the game listens for it', async () => {
+  let ears = 0
+  let polls = 0
+  const done = []
+  const click = [2, 100, [], { type: 'click', kind: 'MouseEvent', on: 'window', init: {} }]
+  await replay(
+    {
+      steps: [[3, 0, []], click],
+      signs: [[1, 0, 0, 2]],
+    },
+    {
+      signs: () => [0, 0, ears],
+      poll: () => ++polls > 3 && (ears = 2),
+      repeat: () => done.push(ears),
+    },
+  )
+  assert.deepEqual(done, [2])
+})
+
+test('one more picture of a game that waits for no frame is none, and moves no clock', () => {
+  const b = browser()
+  const time = new Time(b.host)
+  time.now()
+  time.hold()
+  const [at, steps] = [time.now(), time.steps.length]
+  time.still()
+  assert.deepEqual([time.now(), time.steps.length], [at, steps])
+})
+
+test('what the page hears while it loads does not end its start', () => {
+  const b = browser()
+  const time = new Time(b.host)
+  time.loading = () => true
+  time.now()
+  time.heard({ type: 'pointermove', kind: 'PointerEvent', on: 'window', init: {} })
+  time.now()
+  time.now()
+  assert.deepEqual(
+    time.steps.map(s => [s[0], s[2].length]),
+    [
+      [3, 3],
+      [2, 0],
+    ],
+  )
 })
 
 test('nothing rings where no timer is set', () => {

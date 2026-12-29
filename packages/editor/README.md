@@ -12,7 +12,7 @@ You need Node.js 24.12 or later, Chrome or Edge, and one of the commands [`claud
 node packages/editor/src/cli.ts ../EdinburghRT
 ```
 
-Give it the folder in which you would run `npm run dev`, or the page of a game that is plain files. `--help` lists the options.
+Give it the folder in which you would run `npm run dev`, or the page of a game that is plain files. Add `--agent codex` to work with Codex this time. `--help` lists the other options.
 
 | | |
 | --- | --- |
@@ -21,8 +21,8 @@ Give it the folder in which you would run `npm run dev`, or the page of a game t
 | Point | Click things, places or the texts on the screen. Each click is a numbered mark that you can talk about: "make 1 as tall as 2". |
 | Say it | Type and press Enter. You can change what is there, how it moves and sounds, particles, physics, light, rules, controls and texts, or just ask a question. Escape gives the keys back to the flying camera. |
 | Answer | The agent may ask where something should go. Fly or play there, click and send. |
-| Not right yet | **Go on with this** under the last wish. It stays one change. If you stop that, you are back at what was finished before. |
-| Take it back | **Undo** under a wish. **Bring back** does it again. |
+| Not right yet | **Go on with this** under the last wish. It stays one change. If you stop that, you are back at what was finished before. If the agent breaks off by itself, for example at a usage limit, what it has done so far stays, and you can go on with it or undo it. |
+| Take it back | **Undo** under a wish. **Bring back** does it again. A change that later ones have built on goes after them. |
 | Start over | **Restart** loads the game from its beginning. |
 
 When a wish is done, the files of your project are changed, and nothing else. Look at them with `git status` and `git diff`, and commit them as always.
@@ -44,16 +44,20 @@ The agent changes code by itself. For shapes that are hard to make in code you c
 }
 ```
 
-`use` tells the agent what the program is good for. `guide` is a file that says how to call it. `run` can't have spaces: make a link to such a program. When you click a thing, the agent also gets its shape as a GLB file, even if the game builds it in code, unless the game has freed the shape's memory or it is very large. `agent`, `model` and `effort` choose who does the work.
+`use` tells the agent what the program is good for. `guide` is a file that says how to call it. `run` can't have spaces: make a link to such a program. `agent`, `model` and `effort` choose who does the work.
+
+Once there is a program, the agent also gets the shape of what you click as a GLB file, even if the game builds it in code. It does without if the game has freed the shape's memory or the shape is very large.
+
+It need not be a modelling program. With `{ "run": "node", "use": "runs this game's tests and small scripts that try its rules" }` the agent can check rules and physics by calculation before it answers. That is of great use for games whose logic can run without a browser. It also means that the agent may run any script on your computer.
 
 ## What it can and can't do
 
 - **WebGPU and WebGL.** It works with `WebGPURenderer` from r176 on, when it began to tell browser tools about itself, and with `WebGLRenderer`. The game may load Three.js from a package, a bundle or a CDN.
-- **Back to the moment.** After a change the game starts again and is played to the same moment from what was recorded: input, time, random numbers and storage. If the change makes the game go another way, you get the moment that it leads to, and the editor says so. Gamepads, workers, servers and IndexedDB are not recorded. The recording ends after 500,000 frames, timers and events: that is some 45 minutes with the mouse in motion on a screen of 60 Hz, and half of that at 120 Hz.
+- **Back to the moment.** After a change the game starts again and is played to the same moment from what was recorded: input, time, random numbers and storage. If the change makes the game go another way, you get the moment that it leads to. The editor says so when the camera stands somewhere else, or when something that you clicked is gone. Gamepads, workers, servers and IndexedDB are not recorded. The recording ends after 500,000 frames, timers and events: that is some 45 minutes with the mouse in motion on a screen of 60 Hz, and half of that at 120 Hz.
 - **The pause** does not stop workers and servers. With `WebGLRenderer`, effects that the game puts together from several passes can look different in it: those that need the camera's place follow the game's camera, and a simulation on the graphics card may run on.
 - **Games that draw only what their camera sees** get one more frame of their own while you look around, with time all but standing still. Those that load the world piece by piece show only what is there already.
 - **What the agent can't see.** It gets pictures of the game before and after its change, and it reads the code. It can't play. Whether a jump feels right is yours to say.
-- **Servers.** Vite reloads nothing while the agent works. Other dev servers may load the game again in the middle of a change. If the page is out of sight, the changed game waits until you look. Games that need `SharedArrayBuffer` and pages over https don't work.
+- **Servers.** The editor holds back what Vite would put into the running game while the agent works. Other dev servers may load the game again in the middle of a change. If the page is out of sight, the changed game waits until you look. Games that need `SharedArrayBuffer` and pages over https don't work.
 
 ## Trust
 
@@ -61,9 +65,9 @@ Open only projects that you would run with `npm run dev`, because that is what h
 
 Your agent gets what you say, pictures of the game and the project's files, and sends them to its provider as it always does. Claude can read files, change those of the project, and run the programs in your setup. It can't write to `package.json`, `*.config.*`, `node_modules` and hidden files. Codex works in its own sandbox: it can run commands there, and write only to the project and a temporary folder. While the agent works, whatever changes in the project counts as its work. A file that the project writes by itself can therefore stand in the way of **Undo**, unless git ignores it.
 
-The address that the editor opens has a key in it. Whoever has it can speak to your agent. Only one window at a time shows the editor.
+The address that the editor opens has a key in it. Whoever has it can speak to your agent. Only one window at a time shows the editor. Each game gets an address of its own that stays the same, so what it saves in the browser is there the next time. It is not what the game has saved at the address of your own dev server.
 
-The editor keeps its wishes and a copy of the project's files in `~/.cache/threert-editor`, or where `XDG_CACHE_HOME` says. On most disks the copy takes hardly any room. Delete that folder to forget them.
+The editor keeps its wishes and a copy of the project's files in `~/.cache/threert-editor`, or where `XDG_CACHE_HOME` says. On most disks the copy takes hardly any room. Pictures and models for the agent go to `threert-editor` in the system's temporary folder. Delete both to forget them.
 
 ## How it is built
 

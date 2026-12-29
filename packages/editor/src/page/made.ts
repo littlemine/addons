@@ -49,13 +49,14 @@ export class Made {
   /** A loader of three.js. What it loads gets the address that it came from. */
   loader(l: Record<string, unknown>) {
     const load = l.load as
-      | ((url: unknown, done?: (result: unknown) => void, ...rest: unknown[]) => unknown)
+      | ((url: unknown, done?: (...results: unknown[]) => void, ...rest: unknown[]) => unknown)
       | undefined
     if (typeof load !== 'function') return
     const { files } = this
-    l.load = function (url: unknown, done?: (result: unknown) => void, ...rest: unknown[]) {
+    l.load = function (url: unknown, done?: (...results: unknown[]) => void, ...rest: unknown[]) {
       const base = (l.path as string | undefined) ?? ''
-      const noted = (result: unknown) => {
+      const noted = function (this: unknown, ...results: unknown[]) {
+        const [result] = results
         const { scene, scenes } = (result ?? {}) as { scene?: Object3D; scenes?: Object3D[] }
         for (const root of scenes ?? [scene ?? (result as Object3D)])
           root?.traverse?.((o: Object3D) => {
@@ -63,7 +64,7 @@ export class Made {
             // Copies of a model share its geometry.
             if (geometry) files.set(geometry, base + String(url))
           })
-        done?.(result)
+        done?.apply(this, results)
       }
       return load.call(this, url, noted, ...rest)
     }

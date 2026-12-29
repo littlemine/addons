@@ -77,9 +77,9 @@ export async function servePage(
 </html>`
 
   const server = createServer(async (request, response) => {
-    const url = new URL(request.url ?? '/', 'http://x')
+    const url = URL.parse(request.url ?? '/', 'http://x')
     // A name that leads here from elsewhere is not this page's.
-    if (!/^127\.0\.0\.1:\d+$/.test(request.headers.host ?? ''))
+    if (!url || !/^127\.0\.0\.1:\d+$/.test(request.headers.host ?? ''))
       return void response.writeHead(403).end('Open it by its number, 127.0.0.1.')
     if ((request.headers['x-key'] ?? url.searchParams.get('key')) !== key)
       return void response.writeHead(403).end('Open the address that the editor has named in the terminal.')

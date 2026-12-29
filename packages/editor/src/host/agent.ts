@@ -231,8 +231,10 @@ export class Codex implements Agent {
     const child = start('codex', args, root)
     this.child = child
     let last: string | undefined
+    let fault: string | undefined
     const why = read(child, m => {
       if (m.type === 'thread.started') this.thread = m.thread_id
+      if (m.type === 'turn.failed') fault = m.error?.message
       const { item } = m
       if (item?.type === 'agent_message') last = item.text
       if (item?.type === 'command_execution') doing(`Running ${String(item.command).slice(0, 80)}`)
@@ -247,6 +249,7 @@ export class Codex implements Agent {
       child.on('close', () => done())
     })
     if (this.stopped) throw new Stopped()
+    if (fault) throw Error(fault)
     if (last === undefined) throw Error(why() || 'The agent ended without an answer.')
     return answerOf(last)
   }

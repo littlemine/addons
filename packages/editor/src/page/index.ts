@@ -2,10 +2,10 @@
 // It takes the clock, the input and three.js in hand. The game's files know nothing of it.
 import type { Camera } from 'three/webgpu'
 import type { FromGame, Moment, Pack, Start, Tape, ToGame } from '../messages.ts'
-import { Input, at } from './input.ts'
+import { Input, reaches } from './input.ts'
 import { FreeCamera } from './camera.ts'
 import { Look } from './look.ts'
-import { Made } from './made.ts'
+import { Made, OWN } from './made.ts'
 import { type Hit, Picker } from './pick.ts'
 import { over, wordsOf } from './over.ts'
 import { modelOf } from './shape.ts'
@@ -13,7 +13,7 @@ import { Sight } from './sight.ts'
 import { Sound } from './sound.ts'
 import { Stage } from './stage.ts'
 import { Stores } from './store.ts'
-import { playBack } from './tape.ts'
+import { MEANT, playBack } from './tape.ts'
 import { type Browser, Time, dateOf, randomFrom } from './time.ts'
 import { Vector3 } from 'three/src/math/Vector3.js'
 import { Quaternion } from 'three/src/math/Quaternion.js'
@@ -26,14 +26,18 @@ declare global {
 
 /** A tape of more steps than this is not kept: it would take longer to play than to get there by hand. */
 const MOST_STEPS = 500_000
-/** To see who asks for a random number takes a few millionths of a second. So many times in a frame, that is little. */
+/** To see who asks for a random number takes a few millionths of a second. So many times in a frame, that is little.
+ *  Other steps, such as the game's start, may take longer. */
 const CLOSELY = 1000
+const LOADING = 30_000
 /** The wide side of a picture for the agent, and the side of a piece around a click. */
 const WIDE = 1024
 const PIECE = 480
 /** Many a game makes its picture out of the last ones. After so many it is as sharp as it gets. On a slow computer, so
  *  many milliseconds have to do. */
 const SHARP = 32
+/** So often what a style sheet moves is brought up to date on a tape, in milliseconds of the game. */
+const MOMENT = 250
 const SHARPENING = 1500
 
 const start = window.__threertEditor
@@ -75,8 +79,9 @@ function take({ editor, tape }: Start) {
   // placed by chance after it would stand somewhere else.
   let closely = 0
   Math.random = () => {
-    if (time.idle || stage.drawing || (closely < CLOSELY && isName())) return real.random()
-    if (time.framing) closely++
+    if (stage.drawing || ((time.idle || closely < (time.framing ? CLOSELY : LOADING)) && isOther()))
+      return real.random()
+    closely++
     chances++
     return chance()
   }
@@ -111,14 +116,16 @@ function take({ editor, tape }: Start) {
   const sound = new Sound()
 
   time.drawing = () => stage.drawing
+  time.loading = () => document.readyState !== 'complete'
 
   // ---- The tape ----
   const signs: Tape['signs'] = []
   time.before = () => {
     stage.settle()
     closely = 0
-    const [, objects = 0, drawn = 0] = signs.at(-1) ?? []
-    if (made.count !== objects || chances !== drawn) signs.push([time.steps.length, made.count, chances])
+    const [, objects = 0, drawn = 0, heard = 0] = signs.at(-1) ?? []
+    if (made.count !== objects || chances !== drawn || ears !== heard)
+      signs.push([time.steps.length, made.count, chances, ears])
     if (time.steps.length > MOST_STEPS) time.recording = false
   }
   time.after = () => stage.settle()
@@ -154,6 +161,13 @@ function take({ editor, tape }: Start) {
     heard: event => time.heard(event),
     now: () => time.now(),
   })
+  /** In how many places the game listens for a hand. A click that comes before it does would be lost. */
+  let ears = 0
+  const { addEventListener: listen } = EventTarget.prototype
+  EventTarget.prototype.addEventListener = function (type: string, ...rest) {
+    if (MEANT.test(type)) ears++
+    return listen.call(this, type, ...rest)
+  }
   const look: Look = new Look(stage, {
     now: real.now,
     under: (x, y) => {
@@ -170,7 +184,7 @@ function take({ editor, tape }: Start) {
   })
 
   function hold() {
-    if (time.held) return
+    if (time.held || time.returning) return
     // The editor could not be seen behind it.
     if (document.fullscreenElement) void document.exitFullscreen()
     stage.settle()
@@ -252,16 +266,7 @@ function take({ editor, tape }: Start) {
     })
   }
 
-  function marks() {
-    const camera = stage.free
-    const at = new Map(places().map(({ n, x, y }) => [n, [x, y] as [number, number]]))
-    const all = [...pins].map(([n, { hit }]) => ({
-      n,
-      at: at.get(n),
-      outline: camera && hit && picker.outline(camera, hit),
-    }))
-    tell({ is: 'marks', pins: all })
-  }
+  const marks = () => tell({ is: 'marks', pins: places() })
 
   /** The game's picture for the agent, with the clicked places on it. `around`: only a piece of it. */
   function picture(
@@ -414,9 +419,11 @@ function take({ editor, tape }: Start) {
       const socket = Reflect.construct(Socket, [url, kinds, ...rest], target) as WebSocket
       if (kinds === 'vite-hmr')
         socket.addEventListener('message', e => {
-          const { type, triggeredBy, err } = JSON.parse(e.data)
+          const { type, path, triggeredBy, err } = JSON.parse(e.data)
+          // One for all pages, without a file that has brought it about, is about a package that is new to it.
+          const saved = type === 'full-reload' && (triggeredBy || path !== '*')
           if (type === 'error') wrong(err?.message ?? 'Vite could not serve a file.')
-          else if (type !== 'update' && type !== 'prune' && !(type === 'full-reload' && triggeredBy)) return
+          else if (type !== 'update' && type !== 'prune' && !saved) return
           e.stopImmediatePropagation()
         })
       return socket
@@ -456,45 +463,68 @@ function take({ editor, tape }: Start) {
         wake = done
         channel.port2.postMessage(0)
       })
+    /** What fades and slides by a style sheet has its own clock, and on a tape it would lag behind the game's. */
+    const began = new WeakMap<Animation, number>()
+    let overtaken = 0
+    const overtake = () => {
+      overtaken = time.last
+      for (const a of document.getAnimations()) {
+        const from = began.get(a) ?? overtaken
+        began.set(a, from)
+        const { endTime = Infinity } = a.effect?.getComputedTiming() ?? {}
+        const passed = (overtaken - from) * a.playbackRate
+        if (a.playState !== 'running' || !(a.playbackRate > 0)) continue
+        try {
+          if (passed >= Number(endTime)) a.finish()
+          else a.currentTime = passed
+        } catch {
+          // It goes by something else than time, such as how far the page is scrolled.
+        }
+      }
+    }
     time.begin(tape.steps[0]!)
     // Only the tape speaks to the game now.
     input.held = true
     sound.hush(() => time.last)
     tell({ is: 'here', back: true })
     const { through, missed } = await playBack(tape, {
-      repeat: step => time.repeat(step, (event, at) => input.hear(event, at)),
-      ready: ([kind, when, , event]) =>
-        kind === 0 ? time.waiting : kind === 1 ? time.rings(when) : !!at(event!.on),
+      repeat: step => {
+        time.repeat(step, (event, at) => input.hear(event, at))
+        if (time.last - overtaken > MOMENT) overtake()
+      },
+      ready: step =>
+        step[0] === 1 ? time.rings(step[1], step[3]) : step[0] === 2 ? reaches(step[3]) : time.waiting,
       begun: () => document.readyState === 'complete',
-      signs: () => [made.count, chances],
+      signs: () => [made.count, chances, ears],
       left: () => time.left,
       poll: by => time.poll(by),
+      stray: (by, soon) => time.stray(by, soon),
       life: () => life + document.readyState.length,
       draw: on => (stage.skip = !on),
-      progress: part => {
-        overtake()
-        tell({ is: 'returning', part })
-      },
+      progress: part => tell({ is: 'returning', part }),
       turn,
       sleep: ms => new Promise(done => real.after(done, ms)),
       frame: () => new Promise(done => real.frame(() => done())),
       now: real.now,
+    }).catch(e => {
+      wrong(`The editor could not play the tape: ${(e as Error)?.stack ?? e}`)
+      return { through: 0, missed: 0 }
     })
+    const whole = through === tape.steps.length
     stage.skip = false
     overtake()
-    stores.real()
+    // A game that has come to somewhere else must not write over what the player has really reached.
+    if (whole) stores.real()
     stage.settle()
-    time.end(through === tape.steps.length ? tape.end?.time : undefined)
+    time.end(whole ? tape.end?.time : undefined)
     input.hold()
     sound.unhush()
     sound.hold()
     show(true)
     const { game, free, zoom } = tape.end ?? {}
     const now = placeOf(stage.main()?.camera)
-    const off =
-      game && now && through === tape.steps.length
-        ? Math.hypot(...now.map((v, i) => v - game[i]!))
-        : undefined
+    // A start screen may have no camera yet.
+    const off = !whole || (game && !now) ? undefined : Math.hypot(...(game ?? []).map((v, i) => v - now![i]!))
     const camera = free && look.camera()
     if (camera) {
       camera.at.fromArray(free)
@@ -511,17 +541,13 @@ function take({ editor, tape }: Start) {
   }
 }
 
-/** Whether three.js asks for a random number to name an object with. */
-function isName(): boolean {
+/** Whether it is three.js that asks for a random number, to name an object with, or this script itself. */
+function isOther(): boolean {
   const { stackTraceLimit } = Error
   Error.stackTraceLimit = 3
   const { stack } = new Error()
   Error.stackTraceLimit = stackTraceLimit
-  return !!stack?.includes('generateUUID')
-}
-
-/** What fades and slides by a style sheet has its own clock, and on a tape it would lag behind the game. */
-function overtake() {
-  for (const a of document.getAnimations())
-    if (Number.isFinite(a.effect?.getComputedTiming().endTime)) a.finish()
+  // After the word "Error", this function and Math.random.
+  const who = stack?.split('\n')[3] ?? ''
+  return who.includes('generateUUID') || who.includes(OWN)
 }

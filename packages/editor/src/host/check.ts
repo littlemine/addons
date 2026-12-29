@@ -2,6 +2,7 @@
 // type check has no more to say than before.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { basename, extname, join } from 'node:path'
 import { transform, type Loader } from 'esbuild'
 import type { Change } from '../messages.ts'
@@ -19,7 +20,8 @@ const SCRIPTS: Record<string, Loader> = {
 export async function unreadable(root: string, changes: Change[]): Promise<string[]> {
   const out: string[] = []
   for (const { path, kind } of changes) {
-    if (kind === 'gone') continue
+    // The creator may have taken it away since.
+    if (kind === 'gone' || !existsSync(join(root, path))) continue
     const bytes = readFileSync(join(root, path))
     const type = extname(path).toLowerCase()
     const loader = SCRIPTS[type]
@@ -48,9 +50,8 @@ function model(bytes: Buffer) {
 /** The project's own type errors, or nothing if it has no type check. `notes`: where the check keeps what it knows, so
  *  that the next one is fast. Two at once would spoil them. */
 export function types(root: string, notes: string, stop: AbortSignal): Promise<string[] | undefined> {
-  const tsc = join(root, 'node_modules/typescript/bin/tsc')
-  if (stop.aborted || !existsSync(join(root, 'tsconfig.json')) || !existsSync(tsc))
-    return Promise.resolve(undefined)
+  const tsc = compiler(root)
+  if (stop.aborted || !tsc || !existsSync(join(root, 'tsconfig.json'))) return Promise.resolve(undefined)
   return new Promise(done => {
     const args = ['--noEmit', '--pretty', 'false', '--incremental', '--tsBuildInfoFile', notes, '-p', '.']
     const child = spawn(process.execPath, [tsc, ...args], { cwd: root, signal: stop })
@@ -63,6 +64,15 @@ export function types(root: string, notes: string, stop: AbortSignal): Promise<s
       done(code === null ? undefined : text.split('\n').filter(l => /error TS\d+/.test(l)))
     })
   })
+}
+
+/** The one that the project would use. In a workspace it lies further up. */
+function compiler(root: string): string | undefined {
+  try {
+    return createRequire(join(root, 'package.json')).resolve('typescript/bin/tsc')
+  } catch {
+    // It has none.
+  }
 }
 
 /** Lines move with every change. */

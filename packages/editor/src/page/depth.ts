@@ -92,6 +92,8 @@ function read({ renderer, target }: View, places: [number, number][]): (number |
           dimension: '2d',
           baseMipLevel: 0,
           mipLevelCount: 1,
+          baseArrayLayer: 0,
+          arrayLayerCount: 1,
         }),
       },
       { binding: 1, resource: { buffer } },

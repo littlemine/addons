@@ -62,6 +62,7 @@ function setup(t, turns, result = () => ({ errors: [] }), at) {
     changed(state) {
       if (state.load === load) return
       load = state.load
+      desk.tapeForPage()
       const told = result(load)
       if (told) queueMicrotask(() => desk.act({ do: 'loaded', load, ...told }))
     },
@@ -131,9 +132,9 @@ test('what goes wrong in the changed game goes back to the agent within the same
 
 test('an error that the game had before is not the agent’s', async t => {
   const { desk, heard, say, until } = setup(t, [change('let size = 2\n', done('Done.'))], () => ({
-    errors: ['old trouble at 12'],
+    errors: ['old trouble at http://127.0.0.1:5271/game.js?t=12:12:3'],
   }))
-  await desk.act({ do: 'loaded', load: 0, errors: ['old trouble at 9'] })
+  await desk.act({ do: 'loaded', load: 0, errors: ['old trouble at http://127.0.0.1:5271/game.js:9:3'] })
   await say('Bigger.')
   assert.equal((await until('done')).open, undefined)
   assert.equal(heard.length, 1)
@@ -270,7 +271,8 @@ test('a wish outlives the end of the editor', async t => {
   // The process is gone in the middle of the wish.
   const { desk } = setup(t, [], undefined, first)
   const [wish] = desk.state.wishes
-  assert.deepEqual([wish.stage, wish.undone, wish.changes.map(c => c.path)], ['stopped', false, ['game.js']])
+  assert.deepEqual([wish.stage, wish.undone, wish.changes.map(c => c.path)], ['failed', false, ['game.js']])
+  assert.equal(wish.said.at(-1).text, 'The editor ended in the middle of this.')
   await desk.act({ do: 'undo', id: wish.id })
   assert.equal(first.read(), 'let size = 1\n')
 })
@@ -304,8 +306,29 @@ test('what the creator does after the end of the editor is not taken for the age
   await first.until('asking')
   first.write('let size = 5\nlet mine\n')
   const { desk } = setup(t, [], undefined, first)
-  assert.match(await desk.act({ do: 'undo', id: 1 }), /game\.js changed/)
+  await desk.act({ do: 'stop' })
+  assert.match(desk.state.wishes[0].open[0], /game\.js changed meanwhile/)
   assert.equal(first.read(), 'let size = 5\nlet mine\n')
+})
+
+test('a question outlives the end of the editor', async t => {
+  const first = setup(t, [
+    change('let size = 5\n', { outcome: 'ask', say: 'Where?', wants: 'place', choices: [] }),
+  ])
+  await first.say('Bigger, and over there.')
+  await first.until('asking')
+  const { desk, heard, say, until } = setup(
+    t,
+    [change('let size = 5, x = 7\n', done('It is there.'))],
+    undefined,
+    first,
+  )
+  assert.equal(desk.state.wishes[0].wants, 'place')
+  await say('Here.')
+  await until('done')
+  assert.match(heard[0], /You: Where\?\n[\s\S]*The creator says: Here\.$/)
+  await desk.act({ do: 'undo', id: 1 })
+  assert.equal(first.read(), 'let size = 1\n')
 })
 
 test('what somebody does days after the editor broke off is theirs', async t => {
@@ -320,7 +343,7 @@ test('what somebody does days after the editor broke off is theirs', async t => 
   writeFileSync(join(first.root, 'boss.js'), 'let boss\n')
   const { desk } = setup(t, [], undefined, { root: first.root, home })
   assert.deepEqual(desk.state.wishes[0].changes, [])
-  assert.equal(desk.state.wishes[0].stage, 'stopped')
+  assert.equal(desk.state.wishes[0].stage, 'failed')
 })
 
 test('one game is open in one editor', async t => {
@@ -505,4 +528,52 @@ test('the game’s page can’t choose where a model file goes', async t => {
     ['wish-1-mark-1.glb'],
   )
   assert.match(heard[0], /wish-1-mark-1\.glb/)
+})
+
+test('what the creator did by hand before they went on is still there after a stop', async t => {
+  const { desk, say, until, turned, read, write } = setup(t, [
+    change('let size = 2\n', done('Bigger.')),
+    ({ write }) => void write('let size = 3\n'),
+  ])
+  await say('Bigger.')
+  await until('done')
+  write('let size = 2 // mine\n')
+  await say('More.', { on: true })
+  await turned(2)
+  await desk.act({ do: 'stop' })
+  assert.equal(read(), 'let size = 2 // mine\n')
+  assert.match(await desk.act({ do: 'undo', id: 1 }), /game\.js changed after this/)
+})
+
+test('an error that comes up when the creator plays on is told with their next words', async t => {
+  const { desk, heard, say, until } = setup(t, [
+    change('let size = 2\n', done('Bigger.')),
+    change('let size = 3\n', done('Bigger still.')),
+  ])
+  await desk.act({ do: 'loaded', load: 0, errors: ['old trouble'] })
+  await say('Bigger.')
+  await until('done')
+  for (let i = 0; i < 2; i++)
+    await desk.act({ do: 'loaded', load: 1, errors: ['old trouble', 'size is too large'] })
+  await say('More.')
+  await until('done')
+  assert.equal(heard[1].match(/since your last change/g).length, 1)
+  assert.match(heard[1], /since your last change: size is too large\n/)
+  assert.doesNotMatch(heard[1], /old trouble/)
+})
+
+test('what a later wish has built on is taken back after it', async t => {
+  const { desk, say, until, read } = setup(t, [
+    change('let size = 2\n', done('Bigger.')),
+    change('let size = 2, red\n', done('Red.')),
+    change('let size = 2\n', done('Not red.')),
+  ])
+  for (const text of ['Bigger.', 'Red.', 'Not red.']) {
+    await say(text)
+    await until('done')
+  }
+  // The file is what the first wish made of it, but two others have gone over it.
+  assert.match(await desk.act({ do: 'undo', id: 1 }), /game\.js changed after this\. Undo what came later/)
+  for (const id of [3, 2, 1]) assert.equal(await desk.act({ do: 'undo', id }), undefined)
+  assert.equal(read(), 'let size = 1\n')
 })
