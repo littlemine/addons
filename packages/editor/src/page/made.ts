@@ -7,11 +7,26 @@ export const OWN = 'threert-editor.js'
 /** So much of the start of a game may go into remembering lines, in milliseconds. */
 const PATIENCE = 200
 
+/** Something that the game's loaders have asked for. */
+export interface Load {
+  url: string
+  asked: number
+  came: number
+}
+
 export class Made {
   /** How many objects have been put into others. */
   count = 0
   /** Called just before the first one. */
   first?: () => void
+  /** What is on its way. */
+  readonly coming = new Set<Load>()
+  arrived?: (url: string) => void
+  /** Before which steps of a tape each file had come. What comes sooner now waits for its step. */
+  due?: Map<string, number[]>
+  private step = 1
+  private early: [step: number, hand: () => void][] = []
+  private readonly loads = new Map<string, Load>()
   private readonly stacks = new WeakMap<object, string>()
   private readonly files = new WeakMap<object, string>()
   private readonly patched = new WeakSet<object>()
@@ -60,15 +75,49 @@ export class Made {
     this.spent += this.now() - from
   }
 
+  /** The game gets what had come before that step, or else what came next. */
+  hand(step = Math.min(...this.early.map(([at]) => at))) {
+    this.step = step
+    for (const [at, hand] of this.early.splice(0)) this.when(at, hand)
+  }
+  private when(at: number, hand: () => void) {
+    if (at <= this.step) hand()
+    else this.early.push([at, hand])
+  }
+  private stepOf = (url: string) => this.due?.get(url)?.[this.loads.get(url)?.came ?? 0] ?? 0
+
+  /** The loaders of three.js tell a manager when they begin with something and when the game has it. */
+  private manager(m: Record<'itemStart' | 'itemEnd', (url: string) => void>) {
+    if (this.patched.has(m)) return
+    this.patched.add(m)
+    const { itemStart, itemEnd } = m
+    m.itemStart = url => {
+      const l = this.loads.get(url) ?? { url, asked: 0, came: 0 }
+      this.loads.set(url, l)
+      l.asked++
+      this.coming.add(l)
+      itemStart.call(m, url)
+    }
+    m.itemEnd = url =>
+      this.when(this.stepOf(url), () => {
+        const l = this.loads.get(url)
+        if (l && ++l.came >= l.asked) this.coming.delete(l)
+        this.arrived?.(url)
+        itemEnd.call(m, url)
+      })
+  }
+
   /** A loader of three.js. What it loads gets the address that it came from. */
   loader(l: Record<string, unknown>) {
+    this.manager(l.manager as never)
     const load = l.load as
       | ((url: unknown, done?: (...results: unknown[]) => void, ...rest: unknown[]) => unknown)
       | undefined
     if (typeof load !== 'function') return
     const { files } = this
+    const made = this
     l.load = function (url: unknown, done?: (...results: unknown[]) => void, ...rest: unknown[]) {
-      const base = (l.path as string | undefined) ?? ''
+      const from = ((l.path as string | undefined) ?? '') + String(url)
       const noted = function (this: unknown, ...results: unknown[]) {
         const [result] = results
         const { scene, scenes } = (result ?? {}) as { scene?: Object3D; scenes?: Object3D[] }
@@ -76,9 +125,9 @@ export class Made {
           root?.traverse?.((o: Object3D) => {
             const { geometry } = o as Mesh
             // Copies of a model share its geometry.
-            if (geometry) files.set(geometry, base + String(url))
+            if (geometry) files.set(geometry, from)
           })
-        done?.apply(this, results)
+        made.when(made.stepOf(from), () => done?.apply(this, results))
       }
       return load.call(this, url, noted, ...rest)
     }

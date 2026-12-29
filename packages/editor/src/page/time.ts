@@ -225,7 +225,7 @@ export class Time {
         // Browsers may ring a little early. Each one is a task of its own, as in a browser.
         if (!this.held && !this.given && due && this.rings(at)) {
           const { step } = this
-          this.open([1, at, [], due[1].wait])
+          this.open([1, at, [], due[1].wait, due[1].at])
           this.ring(due, at)
           this.close(step)
         }
@@ -313,7 +313,7 @@ export class Time {
     const at = Math.max(this.latest, Math.min(by, next[1].at))
     const { given } = this
     this.before?.()
-    this.given = { step: [1, at, [], next[1].wait], next: 0 }
+    this.given = { step: [1, at, [], next[1].wait, next[1].at], next: 0 }
     this.latest = at
     if (this.recording) this.steps.push(this.given.step)
     this.ring(next, at)

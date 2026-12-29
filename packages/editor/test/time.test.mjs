@@ -28,6 +28,8 @@ function browser() {
     pass(ms) {
       for (const end = now + ms; now < end; ) to(Math.min(end, now + 16))
     },
+    /** The game computes for so long. */
+    busy: ms => void (now += ms),
     host: {
       now: () => (now += 0.1),
       epoch: 1_000_000,
@@ -146,6 +148,8 @@ test('a tape brings the same game to the same moment', async () => {
     begun: () => again.waiting || again.rings(),
     stray: again.stray.bind(again),
     signs: () => [0, 0, 0],
+    coming: () => [],
+    hand() {},
     left: () => again.left,
     life: () => 0,
     draw() {},
@@ -181,6 +185,8 @@ test('a tape says when what was clicked is not there any more', async () => {
       ...{
         begun: () => true,
         signs: () => [0, 0, 0],
+        coming: () => [],
+        hand() {},
         stray: () => false,
         left: () => 0,
         life: () => 0,
@@ -217,6 +223,8 @@ test('a game that waits for its first click gets it', async () => {
       ...{
         begun: () => false,
         signs: () => [0, 0, 0],
+        coming: () => [],
+        hand() {},
         stray: () => false,
         left: () => 0,
         life: () => 0,
@@ -234,8 +242,8 @@ const replay = (tape, game) => {
   const nothing = async () => {}
   return playBack(tape, {
     ...{ begun: () => true, ready: () => true, repeat() {}, stray: () => false, signs: () => [0, 0, 0] },
-    ...{ left: () => 0, life: () => 0, now: () => (clock += 50) },
-    ...{ draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
+    ...{ left: () => 0, coming: () => [], life: () => 0, now: () => (clock += 50) },
+    ...{ hand() {}, draw() {}, progress() {}, turn: nothing, sleep: nothing, frame: nothing },
     ...game,
   })
 }
@@ -278,10 +286,13 @@ test('a timer that is a moment early is left to the tape', async () => {
   const steps = [
     [3, 0, []],
     [0, 100, []],
-    [1, 140, [], 90],
+    [1, 140, [], 90, 135],
     [0, 900, []],
   ]
-  await replay({ steps, signs: [] }, { stray: (by, soon) => asked.push([by, soon(90), soon(40)]) < 0 })
+  await replay(
+    { steps, signs: [] },
+    { stray: (by, soon) => asked.push([by, soon(90, 100), soon(40, 100)]) < 0 },
+  )
   assert.deepEqual(asked, [
     [100, true, false],
     [140, true, false],
@@ -296,7 +307,7 @@ test('a timer that has rung is over, even if the next frame bears an earlier tim
     {
       steps: [
         [3, 0, []],
-        [1, 200, [], 200],
+        [1, 200, [], 200, 200],
         [0, 199, []],
       ],
       signs: [],
@@ -368,9 +379,9 @@ test('a timer of the tape keeps its place when the first frame takes longer than
       steps: [
         [3, 0, []],
         [0, 100, []],
-        [1, 220, [], 220],
+        [1, 220, [], 220, 220],
         [0, 230, []],
-        [1, 440, [], 220],
+        [1, 440, [], 220, 440],
       ],
       signs: [],
     },
@@ -384,6 +395,29 @@ test('a timer of the tape keeps its place when the first frame takes longer than
   assert.deepEqual([rung, early], [[220, 440], 0])
 })
 
+test('what is set for much later does not ring while a model still loads', async () => {
+  let clock = 0
+  let rung = 0
+  const time = new Time({ ...browser().host, now: () => clock })
+  time.begin([3, 0, []])
+  time.setTimer(false)(() => rung++, 30_000)
+  const steps = [
+    [3, 0, []],
+    [0, 100, []],
+  ]
+  const { through } = await replay(
+    { steps, signs: [] },
+    {
+      now: () => (clock += 5),
+      life: () => Math.min(clock, 5000),
+      ready: () => clock > 5500,
+      stray: time.stray.bind(time),
+      repeat: () => {},
+    },
+  )
+  assert.deepEqual([through, rung], [steps.length, 0])
+})
+
 test('a game that asks by a timer whether it is ready may take longer, also if that timer goes on after', async () => {
   let clock = 0
   let asked = 0
@@ -394,9 +428,9 @@ test('a game that asks by a timer whether it is ready may take longer, also if t
     {
       steps: [
         [3, 0, []],
-        ...[100, 200].map(at => [1, at, [], 100]),
+        ...[100, 200].map(at => [1, at, [], 100, at]),
         [0, 250, []],
-        ...[300, 400].map(at => [1, at, [], 100]),
+        ...[300, 400].map(at => [1, at, [], 100, at]),
         [0, 450, []],
       ],
       signs: [],
@@ -412,15 +446,19 @@ test('a game that asks by a timer whether it is ready may take longer, also if t
 })
 
 test('timers that were set for equally long don’t slow each other down', async () => {
-  /** How often each of the intervals rings on a tape of a second with one of them, and how often one did on the tape. */
-  const count = async (wait, each, more) => {
+  /** How often each of the intervals rings on a tape of a second with one of them, and how often one did on the tape.
+   *  `slow`: how long each frame takes. */
+  const count = async (wait, slow, more) => {
     const b = browser()
     const time = new Time(b.host)
     let first = 0
     time.setTimer(true)(() => first++, wait)
-    const frame = () => time.requestFrame(frame)
+    const frame = () => {
+      b.busy(slow)
+      time.requestFrame(frame)
+    }
     time.requestFrame(frame)
-    for (let i = 0; i < 1000 / each; i++) b.pass(each)
+    b.pass(1000)
     time.hold()
     const again = new Time(browser().host)
     again.begin(time.steps[0])
@@ -436,11 +474,102 @@ test('timers that were set for equally long don’t slow each other down', async
     )
     return [first, ...rung]
   }
-  for (const wait of [30, 50, 100, 220]) {
-    const [first, ...both] = await count(wait, 16, 2)
-    for (const n of both)
-      assert.ok(Math.abs(n - first) < 2, `${both} instead of ${first} in steps of ${wait} ms`)
+  for (const wait of [10, 16, 30, 50, 100, 220])
+    for (const [slow, more] of [
+      [1, 2],
+      [22, 1],
+      [30, 1],
+    ]) {
+      const [first, ...all] = await count(wait, slow, more)
+      for (const n of all)
+        assert.ok(
+          Math.abs(n - first) < 2,
+          `${all} instead of ${first} in steps of ${wait} ms with frames of ${slow} ms`,
+        )
+    }
+})
+
+test('an interval that an edit has made slower rings less often, whatever it did at each turn', async () => {
+  const count = async (time, b, wait) => {
+    let rung = 0
+    time.setTimer(true)(() => rung++, wait)
+    const frame = () => time.requestFrame(frame)
+    time.requestFrame(frame)
+    b?.pass(2000)
+    return () => rung
   }
+  const b = browser()
+  const time = new Time(b.host)
+  await count(time, b, 16)
+  time.hold()
+  let clock = 0
+  const again = new Time({ ...browser().host, now: () => clock })
+  again.begin(time.steps[0])
+  const rung = await count(again, undefined, 40)
+  // A number is drawn at each turn.
+  let drawn = 0
+  const signs = time.steps.flatMap((s, i) => (s[0] === 1 ? [[i + 1, 0, ++drawn, 0]] : []))
+  await replay(
+    { steps: time.steps, signs },
+    {
+      now: () => (clock += 5),
+      signs: () => [0, rung(), 0],
+      repeat: step => again.repeat(step, () => {}),
+      ready: ([kind, at, , wait]) => (kind === 1 ? again.rings(at, wait) : again.waiting),
+      stray: again.stray.bind(again),
+    },
+  )
+  assert.ok(Math.abs(rung() - 2000 / 40) < 2, `${rung()} times in 2 s`)
+})
+
+test('a file that the game gets is there at the same step again', async () => {
+  let clock = 0
+  const seen = []
+  const load = { url: 'boss.glb', came: 1 }
+  const frames = [100, 200, 300, 400].map(at => [0, at, []])
+  await replay(
+    {
+      steps: [[3, 0, []], ...frames],
+      signs: [
+        [1, 20, 0, 0],
+        [3, 25, 0, 0],
+      ],
+      files: [
+        [1, 'boss.glb'],
+        [3, 'boss.glb'],
+        [4, 'taken-out.glb'],
+      ],
+    },
+    {
+      now: () => (clock += 5),
+      // The edit has brought more objects than the file does.
+      signs: () => [30, 0, 0],
+      coming: () => (clock > 4000 ? [] : [load, { url: 'new.glb', came: 0 }]),
+      repeat: () => seen.push(clock > 4000),
+    },
+  )
+  assert.deepEqual(seen, [false, false, true, true])
+})
+
+test('what the game does after a step when something has been loaded belongs to that step', async () => {
+  let clock = 0
+  const seen = []
+  await replay(
+    {
+      steps: [
+        [3, 0, []],
+        [0, 100, [100, 101]],
+        [0, 200, [200]],
+      ],
+      signs: [],
+    },
+    {
+      now: () => (clock += 5),
+      left: () => (clock > 700 ? 0 : 1),
+      repeat: () => seen.push(clock > 700),
+    },
+  )
+  assert.deepEqual(seen, [false, true])
 })
 
 test('a timer that slow frames have held up is still the one on the tape', async () => {
@@ -455,7 +584,7 @@ test('a timer that slow frames have held up is still the one on the tape', async
         [3, 0, []],
         ...at.flatMap(ms => [
           [0, ms, []],
-          [1, ms + 1, [], 10],
+          [1, ms + 1, [], 10, ms - 90],
         ]),
       ],
       signs: [],
@@ -474,7 +603,11 @@ test('a timer that an edit has taken out says nothing about the others', async (
   const done = []
   await replay(
     {
-      steps: [[3, 0, []], ...Array.from({ length: 8 }, (_, i) => [1, 100 * i, [], 100]), [1, 900, [], 300]],
+      steps: [
+        [3, 0, []],
+        ...Array.from({ length: 8 }, (_, i) => [1, 100 * i, [], 100, 100 * i]),
+        [1, 900, [], 300, 900],
+      ],
       signs: [],
     },
     { ready: ([, , , wait]) => wait === 300 && ++asked > 3, repeat: step => done.push(step[3]) },

@@ -66,6 +66,11 @@ function drop() {
 }
 setInterval(drop, 220)
 
+// It blows from when its file is there.
+let wind = 0
+let blown = 0
+new THREE.FileLoader().load('wind.json', text => (wind = JSON.parse(text).speed))
+
 const keys = {}
 addEventListener('keydown', e => {
   keys[e.code] = true
@@ -97,6 +102,7 @@ function loop(now) {
   last = now
   player.position.x += ((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * 5 * dt
   player.position.z += ((keys.KeyS ? 1 : 0) - (keys.KeyW ? 1 : 0)) * 5 * dt
+  blown += wind * dt
   for (const c of crates) {
     c.fall -= 20 * dt
     c.mesh.position.y += c.fall * dt
@@ -123,6 +129,7 @@ window.game = () => ({
   size: player.children[0].geometry.parameters.width,
   crates: crates.map(c => c.mesh.position.toArray()),
   words: document.querySelector('#score').textContent,
+  blown,
   longest,
   farthest: Number(localStorage.farthest),
 })

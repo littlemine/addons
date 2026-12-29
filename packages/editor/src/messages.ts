@@ -57,7 +57,7 @@ export interface Moment {
  *  it took at the clock. A timer is known by how long it had been set for. */
 export type Step =
   | [kind: 0 | 3, at: number, reads: number[]]
-  | [kind: 1, at: number, reads: number[], wait: number]
+  | [kind: 1, at: number, reads: number[], wait: number, due: number]
   | [kind: 2, at: number, reads: number[], event: Heard]
 /** An event as the game heard it. */
 export interface Heard {
@@ -80,6 +80,8 @@ export interface Tape {
   steps: Step[]
   /** Before a step. */
   signs: [step: number, ...Signs][]
+  /** The files that the game's loaders had asked for, and before which step each had come. */
+  files?: [step: number, url: string][]
   /** When the page's scripts had run. */
   begun?: Signs
   /** Where the creator was when the tape ended. */
