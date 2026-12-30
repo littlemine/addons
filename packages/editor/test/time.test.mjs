@@ -998,6 +998,20 @@ test('a round that an edit has made shorter or longer ends when it ends', async 
   assert.equal((await edited(tape, 30, 400)).frames, live(30).seen.frames)
 })
 
+test('a game that had to wait for something and does not any more is not ahead of the hands', async () => {
+  const run = (from, n) => Array.from({ length: n }, (_, i) => [0, from + i * (1000 / 60), []])
+  const count = async wait => {
+    let frames = 0
+    const steps = [[3, 0, []], ...run(100, 30), [1, 1100, [], wait, 1100], ...run(1110, 30)]
+    await replay({ steps, signs: [], rests: [31] }, { repeat: step => (frames += step[0] === 0) })
+    return frames
+  }
+  assert.equal(await count(0), 60)
+  // The next round begins by itself after a while. If the one before it is longer now, it goes on until then.
+  const longer = await count(516)
+  assert.ok(longer > 85 && longer < 92, `${longer} frames`)
+})
+
 test('a start screen that an edit has made to move does so', async () => {
   const still = live(60, [])
   const time = new Time(browser().host)

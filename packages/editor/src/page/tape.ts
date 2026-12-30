@@ -64,9 +64,27 @@ const FRAME = 1000 / 60
 /** So many of the last steps are drawn: trails, shadows and mirrors need more than one picture. */
 const DRAWN = 40
 
+/** The steps before which the game rested until a hand or its own clock woke it, or until the tape was over. In other
+ *  rests it waited for something to be ready. A game that does not need that any more must not be ahead of the hands. */
+function restsOf(steps: Step[], rests: number[]): Set<number> {
+  const out = new Set<number>()
+  let from = 0
+  for (const [i, n] of rests.entries()) {
+    if (n - 1 !== rests[i - 1]) from = n
+    const woke = steps[n]
+    const byClock = () => {
+      const long = woke![1] - (steps[from - 1]?.[1] ?? 0)
+      return woke![0] === 1 && rests[i + 1] !== n + 1 && woke![3] > long - FRAME
+    }
+    if (!woke || (woke[0] === 2 && MEANT.test(woke[3].type)) || byClock())
+      for (; from <= n; from++) out.add(from)
+  }
+  return out
+}
+
 /** Returns how many steps it got through, and how often a hand reached for something that was not there. */
 export async function playBack(
-  { steps, signs, files = [], end, rests }: Tape,
+  { steps, signs, files = [], end, rests = [] }: Tape,
   game: Player,
 ): Promise<{ through: number; missed: number }> {
   let time = 0
@@ -185,7 +203,7 @@ export async function playBack(
   const strays = async () => {
     for (let n = 0; n < STRAYS && game.stray(time, soon); n++) await game.turn()
   }
-  const resting = new Set(rests)
+  const resting = restsOf(steps, rests)
   const last = steps.findLastIndex(s => s[0] === 2 && MEANT.test(s[3].type))
   /** The step from which on the game asks for no frame, though the tape has some. */
   let asleep: number | undefined
