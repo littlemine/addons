@@ -36,9 +36,11 @@ test('they fly at a pace that suits what is around them', () => {
     look.handle({ type: 'keyup', code: 'KeyW' })
     return from - look.camera().at.z
   }
-  const first = fly(0.5)
-  assert.ok(first > 5 && first < 25, `they flew ${first} m`)
+  const first = fly(1)
+  assert.ok(first > 2 && first < 12, `they flew ${first} m in a second`)
+  // What they have brought close sets the pace.
   look.camera().at.z = -398
-  const last = fly(0.5)
-  assert.ok(last > 0.3 && last < 2, `close to the end they flew ${last} m`)
+  look.handle({ type: 'wheel', clientX: 500, clientY: 300, deltaY: -120 })
+  const last = fly(1)
+  assert.ok(last > 0.5 && last < 3, `close to the end they flew ${last} m`)
 })

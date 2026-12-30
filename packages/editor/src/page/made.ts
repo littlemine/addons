@@ -10,10 +10,20 @@ const PATIENCE = 200
 /** Something that the game's loaders have asked for. */
 export interface Load {
   url: string
+  /** How many of them the game waits for. */
   asked: number
+  /** How often the game has got it, as on the tape. */
   came: number
-  /** How often it has been loaded, whether or not the game has it already. */
-  loaded: number
+  /** How many of those on the tape have been asked for. */
+  taken: number
+  /** Those that are not loaded yet: which one on the tape each is, and before which step it was asked for now. */
+  ways: { due?: Due; more?: boolean; asked: number }[]
+}
+/** Before which steps of a tape a file had come and been asked for, and as which of all files. */
+export interface Due {
+  place: number
+  step: number
+  asked: number
 }
 
 export class Made {
@@ -23,14 +33,22 @@ export class Made {
   first?: () => void
   /** What is on its way. */
   readonly coming = new Set<Load>()
-  arrived?: (url: string) => void
-  /** Before which steps of a tape each file had come. What comes sooner now waits for its step. */
-  due?: Map<string, number[]>
+  arrived?: (url: string, asked: number) => void
+  /** How many steps there are. */
+  steps = () => 0
+  /** When each file had come on a tape. What comes sooner now waits for its step. */
+  due?: Map<string, Due[]>
   private step = 1
-  private early: [step: number, hand: () => void][] = []
+  /** In the order of the tape. */
+  private readonly early: [due: Due, hand: () => void, turn: object][] = []
+  private handing = false
+  /** What comes in one go. */
+  private turn?: object
   private readonly loads = new Map<string, Load>()
   /** What a loader that is being called has told its manager first. */
   private asks?: string
+  /** Whether it has called another one, which waits for the step by itself. */
+  private through = false
   private readonly stacks = new WeakMap<object, string>()
   private readonly files = new WeakMap<object, string>()
   private readonly patched = new WeakSet<object>()
@@ -79,48 +97,80 @@ export class Made {
     this.spent += this.now() - from
   }
 
-  /** The game gets what had come before that step, or else what came next. */
-  hand(step?: number) {
+  /** The game gets what had come before that step, or else what came next. `all`: even if something that came before it
+   *  is still on its way. */
+  async hand(step?: number, all = step === undefined) {
     if (step === undefined && !this.early.length) return
-    this.step = step ?? Math.min(...this.early.map(([at]) => at))
-    for (const [at, hand] of this.early.splice(0))
-      this.when(at, () => {
-        // What the game does with one file does not keep the others from it.
-        try {
-          hand()
-        } catch (e) {
-          reportError(e)
-        }
-      })
+    this.step = step ?? this.early[0]![0].step
+    if (this.handing) return
+    this.handing = true
+    let last: object | undefined
+    while (this.early.length) {
+      const [due, hand, turn] = this.early[0]!
+      if (due.step > this.step || (!all && this.behind(due))) break
+      if (last && last !== turn) {
+        // A game that awaits a file asks for the next one before the manager hears that the first is there.
+        last = undefined
+        await Promise.resolve().then(() => {})
+        continue
+      }
+      last = turn
+      this.early.shift()
+      // What the game does with one file does not keep the others from it.
+      try {
+        hand()
+      } catch (e) {
+        reportError(e)
+      }
+    }
+    this.handing = false
   }
-  private when(at: number, hand: () => void) {
-    if (at <= this.step) hand()
-    else this.early.push([at, hand])
+  private when(due: Due | undefined, hand: () => void) {
+    if (!due || (due.step <= this.step && !this.behind(due))) return hand()
+    if (!this.turn) queueMicrotask(() => (this.turn = undefined))
+    const after = this.early.findIndex(([{ place }]) => place > due.place)
+    this.early.splice(after < 0 ? this.early.length : after, 0, [due, hand, (this.turn ??= {})])
   }
-  private stepOf = (url: string) => this.due?.get(url)?.[this.loads.get(url)?.loaded ?? 0] ?? 0
+  /** Whether something that came before it on the tape is on its way. */
+  private behind({ place }: Due) {
+    for (const { ways } of this.coming) if ((ways[0]?.due?.place ?? Infinity) < place) return true
+    return false
+  }
+  private dueOf = (url: string) => this.loads.get(url)?.ways[0]?.due
 
   /** The loaders of three.js tell a manager when they begin with something and when the game has it. */
-  private manager(m: Record<'itemStart' | 'itemEnd', (url: string) => void>) {
+  private manager(m: Record<'itemStart' | 'itemEnd' | 'itemError', (url: string) => void>) {
     if (this.patched.has(m)) return
     this.patched.add(m)
-    const { itemStart, itemEnd } = m
+    const { itemStart, itemEnd, itemError } = m
+    m.itemError = url => this.when(this.dueOf(url), () => itemError.call(m, url))
     m.itemStart = url => {
       this.asks ??= url
-      const l = this.loads.get(url) ?? { url, asked: 0, came: 0, loaded: 0 }
+      const l = this.loads.get(url) ?? { url, asked: 0, came: 0, taken: 0, ways: [] }
       this.loads.set(url, l)
       l.asked++
+      const next = this.due?.get(url)?.[l.taken]
+      const before = l.ways.at(-1)?.due
+      // The tape had not asked for the next one before this one had come. An edit has brought it along, and it comes
+      // with this one.
+      const more = !!before && !(next && next.asked <= before.step)
+      if (!more) l.taken++
+      l.ways.push({ due: more ? before : next, more, asked: this.steps() })
       this.coming.add(l)
       itemStart.call(m, url)
     }
     m.itemEnd = url => {
-      const step = this.stepOf(url)
+      const due = this.dueOf(url)
       const l = this.loads.get(url)
-      if (l) l.loaded++
-      this.when(step, () => {
-        if (l && ++l.came >= l.asked) this.coming.delete(l)
-        this.arrived?.(url)
+      const way = l?.ways.shift()
+      this.when(due, () => {
+        if (l && !way?.more) l.came++
+        if (l && --l.asked <= 0) this.coming.delete(l)
+        this.arrived?.(url, way?.asked ?? 0)
         itemEnd.call(m, url)
       })
+      // Others may have waited for this one.
+      if (this.early.length) queueMicrotask(() => void this.hand(this.step))
     }
   }
 
@@ -136,7 +186,8 @@ export class Made {
     l.load = function (url: unknown, done?: (...results: unknown[]) => void, ...rest: unknown[]) {
       const from = ((l.path as string | undefined) ?? '') + String(url)
       // The name that the manager knows it by can be another one.
-      let name = from
+      let name: string | undefined = from
+      const wait = (hand: () => void) => made.when(name === undefined ? undefined : made.dueOf(name), hand)
       const noted = function (this: unknown, ...results: unknown[]) {
         const [result] = results
         const { scene, scenes } = (result ?? {}) as { scene?: Object3D; scenes?: Object3D[] }
@@ -146,15 +197,21 @@ export class Made {
             // Copies of a model share its geometry.
             if (geometry) files.set(geometry, from)
           })
-        made.when(made.stepOf(name), () => done?.apply(this, results))
+        wait(() => done?.apply(this, results))
       }
+      // What goes wrong has its step as well.
+      const [, failed] = rest
+      if (typeof failed === 'function') rest[1] = (...e: unknown[]) => wait(() => failed(...e))
       const { asks } = made
       made.asks = undefined
+      made.through = false
       try {
-        return load.call(this, url, noted, ...rest)
+        // A loader of the game's own may take something else there.
+        return load.call(this, url, typeof done === 'function' ? noted : done, ...rest)
       } finally {
-        name = made.asks ?? from
-        made.asks = asks ?? made.asks
+        name = made.asks ?? (made.through ? undefined : from)
+        made.asks = asks
+        made.through = true
       }
     }
   }

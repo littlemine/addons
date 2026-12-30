@@ -140,10 +140,12 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
   const signs: Tape['signs'] = []
   const files: NonNullable<Tape['files']> = []
   // What a model holds within itself has another address each time.
-  made.arrived = url => /^(blob|data):/.test(url) || files.push([time.steps.length, url])
+  made.arrived = (url, asked) => /^(blob|data):/.test(url) || files.push([time.steps.length, url, asked])
+  made.steps = () => time.steps.length
   if (tape?.files) {
     made.due = new Map(tape.files.map(([, url]) => [url, []]))
-    for (const [step, url] of tape.files) made.due.get(url)!.push(step)
+    for (const [place, [step, url, asked]] of tape.files.entries())
+      made.due.get(url)!.push({ place, step, asked })
   }
   time.before = () => {
     stage.settle()
@@ -618,7 +620,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
           (n, i) => n - Math.max(0, (begun?.[i] ?? 0) - (tape.begun ?? begun ?? [])[i]!),
         ) as Signs,
       coming: () => made.coming,
-      hand: step => made.hand(step),
+      hand: (step, all) => made.hand(step, all),
       left: () => time.left,
       stray: (by, soon, ahead) => time.stray(by, soon, ahead),
       life: () => life + document.readyState.length,
@@ -633,7 +635,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       return { through: 0, missed: 0 }
     })
     const whole = through === tape.steps.length
-    made.hand(Infinity)
+    await made.hand(Infinity)
     stage.skip = false
     overtake()
     stage.settle()

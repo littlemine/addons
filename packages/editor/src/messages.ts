@@ -82,8 +82,8 @@ export interface Tape {
   steps: Step[]
   /** Before a step. */
   signs: [step: number, ...Signs][]
-  /** The files that the game's loaders had asked for, and before which step each had come. */
-  files?: [step: number, url: string][]
+  /** The files that the game's loaders had asked for, and before which steps each had come and been asked for. */
+  files?: [step: number, url: string, asked: number][]
   /** When the page's scripts had run. */
   begun?: Signs
   /** Where the creator was when the tape ended. */

@@ -16,8 +16,9 @@ export interface Player {
   signs(): [objects: number, chances: number, ears: number]
   /** What the game's loaders have asked for and not got yet, and how often each has come. */
   coming(): Iterable<{ url: string; came: number }>
-  /** Hands the game the files that had come before that step, or else the next one. */
-  hand(step?: number): void
+  /** Hands the game the files that had come before that step, or else the next one. They come in the same order. `all`:
+   *  even if one of them is missing. */
+  hand(step?: number, all?: boolean): void | Promise<void>
   /** How many looks at the clock are still to come in this step. */
   left(): number
   /** Goes up whenever something has been loaded. */
@@ -89,7 +90,7 @@ export async function playBack(
       }
       if (now - handed > STUCK && (still !== undefined || !game.begun())) {
         handed = now
-        game.hand()
+        await game.hand()
       }
       if (now - from < 60 || done()) continue
       const far = (then: number) => still !== undefined && now - then > still + PATIENCE / 2
@@ -148,14 +149,18 @@ export async function playBack(
   let read = 0
   const loads = hopes()
   /** What had come before a step of the tape and is on its way again is waited for. */
-  const arrive = (step: number) => {
-    game.hand(step)
+  const arrive = async (step: number) => {
+    await game.hand(step)
     for (; files[read] && files[read]![0] <= step; read++)
       had.set(files[read]![1], (had.get(files[read]![1]) ?? 0) + 1)
-    return loads(() => {
+    const from = game.now()
+    const came = await loads(() => {
+      // An edit may have turned the order around: what waits for its turn is then what the one before it needs.
+      if (game.now() - from > STUCK) void game.hand(step, true)
       for (const { url, came } of game.coming()) if (came < (had.get(url) ?? 0)) return false
       return true
     }, PATIENCE)
+    if (!came) await game.hand(step, true)
   }
   /** Those that were set for so long. One that rings a single time may have been set by chance, as many others are. */
   const once = hopes()

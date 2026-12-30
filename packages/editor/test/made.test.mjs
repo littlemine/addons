@@ -3,6 +3,14 @@ import { test } from 'node:test'
 import { Loader, LoadingManager, Object3D } from 'three'
 import { Made } from '../src/page/made.ts'
 
+/** What a tape says: before which steps each file had come. */
+const tapeOf = (...files) => {
+  const due = new Map()
+  for (const [place, [step, url, asked = 1]] of files.entries())
+    due.set(url, [...(due.get(url) ?? []), { place, step, asked }])
+  return due
+}
+
 /** Loaders as three.js has them: one for bytes, and one for models that uses it. Nothing comes before `come`. */
 function loaders(made) {
   const manager = new LoadingManager()
@@ -39,10 +47,10 @@ test('a model that comes sooner than on the tape waits for its step, by the name
   const made = new Made(() => 0)
   const { manager, models, come } = loaders(made)
   manager.setURLModifier(url => `/v2/${url}`)
-  made.due = new Map([
-    ['/v2/models/tree.glb', [3, 3]],
-    ['tree.glb', [5, 7]],
-  ])
+  made.due = tapeOf(
+    ...[3, 3].map(step => [step, '/v2/models/tree.glb']),
+    ...[5, 7].map(step => [step, 'tree.glb']),
+  )
   const got = []
   for (const n of [1, 2]) models.load('tree.glb', () => got.push(n))
   come()
@@ -63,10 +71,7 @@ test('a model that comes sooner than on the tape waits for its step, by the name
 test('a game that stands still gets the next file, and only that', () => {
   const made = new Made(() => 0)
   const { models, come } = loaders(made)
-  made.due = new Map([
-    ['models/a.glb', [2]],
-    ['a.glb', [9]],
-  ])
+  made.due = tapeOf([2, 'models/a.glb'], [9, 'a.glb'])
   let got = 0
   models.load('a.glb', () => got++)
   made.hand(2)
@@ -86,12 +91,7 @@ test('what goes wrong with one file does not keep the others from the game', t =
   t.after(() => (globalThis.reportError = reportError))
   const made = new Made(() => 0)
   const { models, come } = loaders(made)
-  made.due = new Map(
-    ['a', 'b'].flatMap(n => [
-      [n, [4]],
-      [`models/${n}`, [2]],
-    ]),
-  )
+  made.due = tapeOf([2, 'models/a'], [2, 'models/b'], [4, 'a'], [4, 'b'])
   const got = []
   models.load('a', () => {
     throw Error('no such bone')
@@ -102,4 +102,102 @@ test('what goes wrong with one file does not keep the others from the game', t =
   come()
   made.hand(4)
   assert.deepEqual([got, said], [['b'], ['no such bone']])
+})
+
+/** A loader that leaves all to another one, as TextureLoader does, and says nothing to the manager itself. */
+function pictures(made, manager = new LoadingManager()) {
+  const waiting = []
+  class Bytes extends Loader {
+    load(url, done, _, failed) {
+      this.manager.itemStart(url)
+      waiting.push([
+        url,
+        () => {
+          if (url.startsWith('no ')) {
+            failed?.(Error(url))
+            this.manager.itemError(url)
+          } else done?.(url)
+          queueMicrotask(() => this.manager.itemEnd(url))
+        },
+      ])
+    }
+  }
+  class Pictures extends Loader {
+    load(url, done, _, failed) {
+      const bytes = new Bytes(this.manager)
+      made.loader(bytes)
+      bytes.load(url, b => done?.(`picture of ${b}`), undefined, failed)
+    }
+  }
+  const loader = new Pictures(manager)
+  made.loader(loader)
+  const come = async (...names) => {
+    for (const name of names)
+      waiting.splice(
+        waiting.findIndex(([url]) => url === name),
+        1,
+      )[0][1]()
+    await new Promise(done => setTimeout(done))
+  }
+  return { loader, come }
+}
+
+test('a file that is loaded again later is not held for that time', async () => {
+  const made = new Made(() => 0)
+  const { loader, come } = pictures(made)
+  made.due = tapeOf([5, 'a'], [50, 'a'])
+  const got = []
+  loader.load('a', p => got.push(p))
+  await come('a')
+  await made.hand(4)
+  assert.deepEqual(got, [])
+  await made.hand(5)
+  assert.deepEqual(got, ['picture of a'])
+})
+
+test('files come in the order of the tape, and what fails has its place, too', async () => {
+  const made = new Made(() => 0)
+  const { loader, come } = pictures(made)
+  made.due = tapeOf([5, 'a'], [5, 'no b'], [5, 'c'])
+  const got = []
+  for (const url of ['a', 'no b', 'c'])
+    loader.load(
+      url,
+      () => got.push(url),
+      undefined,
+      e => got.push(e.message),
+    )
+  await come('c', 'no b')
+  await made.hand(5)
+  assert.deepEqual(got, [], 'they wait for the first one')
+  await come('a')
+  assert.deepEqual(got, ['a', 'no b', 'c'])
+})
+
+test('a manager is not done while the game asks for the next file', async () => {
+  const made = new Made(() => 0)
+  let loaded = 0
+  const manager = new LoadingManager(() => loaded++)
+  const { loader, come } = pictures(made, manager)
+  made.due = tapeOf([5, 'list'], [9, 'model'])
+  const game = loader.loadAsync('list').then(() => loader.loadAsync('model'))
+  await come('list')
+  await made.hand(5)
+  assert.equal(loaded, 0)
+  await come('model')
+  await made.hand(9)
+  await game
+  await new Promise(done => setTimeout(done))
+  assert.equal(loaded, 1)
+})
+
+test('a loader of the game’s own keeps what it takes', () => {
+  class Props extends Loader {
+    load(url, options) {
+      return [url, options]
+    }
+  }
+  const props = new Props(new LoadingManager())
+  new Made(() => 0).loader(props)
+  assert.deepEqual(props.load('a', { size: 3 }), ['a', { size: 3 }])
 })
