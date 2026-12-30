@@ -214,6 +214,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       const { point, facing } = (camera && picker.spot(camera, x, y, true)) ?? {}
       return point && { point, facing }
     },
+    room: (camera, to) => picker.room(camera, to),
     moved: () => {
       if (!roamed || placed) tell({ is: 'free', roamed: (roamed = true) })
       placed = false
