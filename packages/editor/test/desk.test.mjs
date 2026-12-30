@@ -1173,7 +1173,7 @@ test('a crash that a wish has left is its own, also after a look at it', async t
 test('what went wrong before its first change is not a wish’s own when that goes on', async t => {
   const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
   const look = () => ({ ...done('Let me see.'), views })
-  const { heard, say, until } = setup(
+  const { desk, heard, say, until, read } = setup(
     t,
     [
       ...[look, change('let size = 2\n', done('Bigger.')), () => done('Bigger.')],
@@ -1190,6 +1190,9 @@ test('what went wrong before its first change is not a wish’s own when that go
   }
   assert.equal(heard.length, 8)
   for (const text of heard) assert.doesNotMatch(text, /went wrong after your change/)
+  // It was finished each time, and is one wish.
+  await desk.act({ do: 'undo', id: 1 })
+  assert.equal(read(), 'let size = 1\n')
 })
 
 /** A type check that takes each line BAD for an error. */
@@ -1576,6 +1579,34 @@ test('an old error that was mended and comes again is not an old one any more', 
   await say('Bigger.')
   assert.deepEqual((await until('done')).open, ['no sound'])
 })
+
+for (const [what, id] of [
+  ['the change that mended it', 2],
+  ['another one', 1],
+])
+  test(`what an old error counts for when ${what} is taken back`, async t => {
+    const { desk, root, say, until } = setup(
+      t,
+      [
+        () => {
+          writeFileSync(join(root, 'other.js'), '2')
+          return done('Bigger.')
+        },
+        change('let size = 2\n', done('Mended.')),
+        ...Array.from({ length: 9 }, (_, n) => change(`let size = ${n + 3}\n`, done('I can’t mend it.'))),
+      ],
+      load => ({ errors: load === 2 || (load === 3 && id === 1) ? [] : ['no sound'], off: 0 }),
+    )
+    await desk.act({ do: 'loaded', load: 0, errors: ['no sound'] })
+    for (const text of ['Bigger.', 'Mend the sound.']) {
+      await say(text)
+      await until('done')
+    }
+    await desk.act({ do: 'undo', id })
+    await new Promise(done => setTimeout(done, 20))
+    await say('Another sound.')
+    assert.deepEqual((await until('done')).open, id === 1 ? ['no sound'] : undefined)
+  })
 
 test('a game that loads itself again on every tape does not get at what the player has saved', async t => {
   const { desk } = setup(t, [])

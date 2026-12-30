@@ -193,8 +193,11 @@ export async function playBack(
    *  for something else, and that takes another time on every run. */
   let framed: number | undefined
   const waits = () => game.ready([0, time, []])
+  /** Nothing has moved yet, as on some start screens. An edit may have brought something that does. */
+  const quiet = !steps.some(s => s[0] === 0)
   /** The loop goes on now where it rested then, before this step. */
   const rest = async (step: number, end: number) => {
+    if (quiet && waits()) framed ??= time
     while (framed !== undefined && resting.has(step) && framed + FRAME < end && waits()) {
       framed += FRAME
       time = Math.max(time, framed)

@@ -68,6 +68,8 @@ export class Desk {
   private readonly known = new Set<string>()
   /** Those that a change has mended. When it is taken back, they are there again. */
   private readonly mended = new Set<string>()
+  /** A change has been taken back, and there is no newer one. */
+  private back = false
   /** What the game of the load before this one has said went wrong, and what this one says. */
   private errors: [before: Set<string>, now: Set<string>] = [new Set(), new Set()]
   /** The project's type errors before the next wish, or before this one. Nothing if a wish had left some already. */
@@ -219,6 +221,8 @@ export class Desk {
       // The same minutes without it: it is mended. If it comes again, that is something new.
       if (action.off !== undefined)
         for (const e of before) if (!now.has(e) && this.known.delete(e)) this.mended.add(e)
+      if (this.back)
+        for (const e of this.strange(action.errors).map(plain)) if (this.mended.delete(e)) this.known.add(e)
       if (this.loaded) {
         this.loaded(action)
         this.loaded = undefined
@@ -273,8 +277,8 @@ export class Desk {
     return [...new Set(errors.map(e => String(e).slice(0, 600)))].filter(e => !old.has(plain(e))).slice(0, 6)
   }
   /** Whether all that is still wrong with it was wrong before. */
-  private fine({ id, open = [] }: Wish) {
-    return !this.strange(open, id).length
+  private fine({ id, open = [], old = [] }: Wish) {
+    return this.strange(open, id).every(e => old.includes(plain(e)))
   }
   /** What a wish has left broken is not how the game always was. */
   private get leftBroken() {
@@ -318,7 +322,7 @@ export class Desk {
       this.show()
       return left
     }
-    for (const e of this.mended) this.known.add(e)
+    this.back = way === 'undo'
     const what = half ? half.words : wish.said[0]!.text
     if (!half) wish.undone = way === 'undo'
     this.news.push(
@@ -384,7 +388,7 @@ export class Desk {
       text += stays(went) ?? ''
       if (text) wish.said.push({ by: 'agent', text: text.trim() })
       if (went.moved) {
-        for (const e of this.mended) this.known.add(e)
+        this.back = true
         news += ' What you had changed for it is taken back.'
       }
     } catch (e) {
@@ -431,7 +435,7 @@ export class Desk {
     const heard = !!known && this.heard.has(known.id)
     if (this.stopping) this.halt = new AbortController()
     this.fresh = true
-    this.moved = false
+    this.moved = this.back = false
     if (!asked) this.tried = !!known || this.changed
     // What broke off has to work in the game before it counts as finished, even if the agent has no more to do for it.
     if (!known) this.untried = false

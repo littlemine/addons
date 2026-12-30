@@ -98,9 +98,11 @@ function markOf(el: Element): string {
   return encodeURIComponent([...mark.trim()].slice(0, 40).join(''))
 }
 
-/** What stands in it, without the numbers: prices and levels change. */
-const wordsIn = (el: Element) =>
-  encodeURIComponent([...el.textContent!.replace(/[\d\s]+/g, ' ').trim()].slice(0, 40).join(''))
+/** What stands in it, without the numbers: prices and levels change. With `all` if nothing else tells it apart. */
+const wordsIn = (el: Element, all = false) =>
+  encodeURIComponent(
+    [...el.textContent!.replace(all ? /\s+/g : /[\d\s]+/g, ' ').trim()].slice(0, 40).join(''),
+  )
 
 /** Finds an element again on the page of another run: by its id, or by its place among its siblings and its mark. */
 export function placeOf(target: EventTarget | null): string {
@@ -113,9 +115,13 @@ export function placeOf(target: EventTarget | null): string {
     const all = twins(at)
     const mark = markOf(at)
     // Cards of a shop differ only by what is in them.
-    const alike = !!at.firstElementChild && all.some(e => e !== at && markOf(e) === mark)
+    const alike = at.firstElementChild ? all.filter(e => e !== at && markOf(e) === mark) : []
+    const words = wordsIn(
+      at,
+      alike.some(e => wordsIn(e) === wordsIn(at)),
+    )
     steps.unshift(
-      [at.localName, all.indexOf(at), mark, all.length, ...(alike ? [wordsIn(at)] : [])].join(':'),
+      [at.localName, all.indexOf(at), mark, all.length, ...(alike.length ? [words] : [])].join(':'),
     )
   }
   return ['html', ...steps].join(' ')
@@ -131,7 +137,8 @@ export function at(place: string): EventTarget | undefined {
     const like: Element[] = [...(el?.children ?? [])].filter(e => e.localName === name)
     const there = like[Number(n)]
     // A new one may have come before it. If there are as many as before, only its text is another one. Else it is gone.
-    const same = words ? like.filter(e => markOf(e) === mark && wordsIn(e) === words) : []
+    const isIt = (e: Element) => markOf(e) === mark && [wordsIn(e), wordsIn(e, true)].includes(words!)
+    const same = words ? like.filter(isIt) : []
     if (same.length) el = same.includes(there!) ? there : same[0]
     // One like it that has gone was not this one or that.
     else if (words && like.length !== Number(of)) el = undefined

@@ -70,7 +70,7 @@ function agent(root) {
           .replace(/PLAYER_SIZE = \d/, `PLAYER_SIZE = ${size}`)
           .replace('const crates', `${hat}const crates`),
       )
-      // Two more cards before the others, and no button for the start. Then neither boots nor fog.
+      // Two more cards before the others, and no button for the start. Then neither boots nor fog, and no second level.
       const menu = readFileSync(page, 'utf8')
       const card = name => `<button><i>0</i><b>${name}</b></button>`
       writeFileSync(
@@ -79,7 +79,10 @@ function agent(root) {
           ? menu
               .replace('<button><i>1</i>', `${card('Scarf')}${card('Gloves')}<button><i>1</i>`)
               .replace('id="start"', 'id="start" hidden')
-          : menu.replace('<button><i>2</i><b>Boots</b></button>', '').replace('<label>', '<label hidden>'),
+          : menu
+              .replace('<button><i>2</i><b>Boots</b></button>', '')
+              .replace('<button><b>Level 2</b></button>', '')
+              .replace('<label>', '<label hidden>'),
       )
       const play = [
         { keys: ['KeyD'], seconds: 1 },
@@ -175,10 +178,10 @@ async function run(browser, build, port, dense) {
     await page.click('text=Play on')
     await wait(100)
     assert.ok((await game()).menu.awake, 'the game is awake')
-    for (const words of ['Start', 'Boots', 'Fog']) await frame().click(`text=${words}`)
+    for (const words of ['Start', 'Boots', 'Level 2', 'Fog']) await frame().click(`text=${words}`)
     await wait(200)
     const { menu } = await game()
-    assert.deepEqual(menu, { awake: true, fog: 1, bought: 'Boots', starts: 1 })
+    assert.deepEqual(menu, { awake: true, fog: 1, bought: 'Boots,Level 2', starts: 1 })
 
     // Paused, nothing of it moves, whatever the creator does.
     await page.keyboard.press('Backquote')
@@ -260,7 +263,7 @@ async function run(browser, build, port, dense) {
     assert.match(first.text, /Group "player" > Mesh.*main\.js:3\d/)
     assert.match(second.text, /Mesh "ground"/)
     // A hint of the game that has faded away is not there to read.
-    assert.match(first.text, /Words on the page: \d+ after \d+ s Fog 1 Hat 2 Boots\n/)
+    assert.match(first.text, /Words on the page: \d+ after \d+ s Fog 1 Hat 2 Boots Level 1 Level 2 Level 3\n/)
     assert.ok(first.pictures.length === 2 && first.pictures.every(p => p.startsWith('/9j/')))
     assert.equal(editor.desk.state.wishes.length, 1, 'two rounds are one wish')
 
@@ -305,7 +308,10 @@ async function run(browser, build, port, dense) {
     assert.match(standIn.heard.at(-1).text, /not to the end[\s\S]*KeyD down for 1[\s\S]*KeyR down for /)
     assert.equal(await frame().evaluate(() => window.lost()), 0)
 
-    // One step back, and every file is as it was.
+    // One step back, and every file is as it was. So is what they had bought, though they have looked around in a game
+    // that does not have it.
+    await page.keyboard.press('KeyW', { delay: 300 })
+    await page.click('#home')
     await page.click('text=Undo')
     await page.waitForFunction(() => document.body.classList.contains('returning'))
     await page.waitForFunction(() => !document.body.classList.contains('returning'))

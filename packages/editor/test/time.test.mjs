@@ -998,6 +998,25 @@ test('a round that an edit has made shorter or longer ends when it ends', async 
   assert.equal((await edited(tape, 30, 400)).frames, live(30).seen.frames)
 })
 
+test('a start screen that an edit has made to move does so', async () => {
+  const still = live(60, [])
+  const time = new Time(browser().host)
+  let frames = 0
+  const loop = () => {
+    frames++
+    time.requestFrame(loop)
+  }
+  const tape = { ...still.tape, end: { time: 1600 } }
+  time.begin(tape.steps[0])
+  time.requestFrame(loop)
+  await replay(tape, {
+    repeat: step => time.repeat(step, () => {}),
+    ready: () => time.waiting,
+    stray: time.stray.bind(time),
+  })
+  assert.ok(frames > 90 && frames < 100, `${frames} frames in 1.6 s`)
+})
+
 test('timers that an edit has moved do not use up the time for its files', async () => {
   // Each rings twice, and the changed game has set none of them. Then a file comes that takes a moment.
   const steps = [[3, 0, []]]

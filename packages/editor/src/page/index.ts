@@ -162,6 +162,8 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
   /** What was clicked, by the number of the mark. The sky has a pixel only. */
   const pins = new Map<number, { hit?: Hit; x: number; y: number }>()
   let roamed = false
+  /** So many steps have led here when the tape was over. */
+  let came: number | undefined
   /** The free camera stands where a tape has put it, and the creator has not touched it since. */
   let placed = false
   /** So many times the picture has to be drawn again, and whether the camera has moved. */
@@ -463,6 +465,11 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
   function record(): Tape | undefined {
     if (!time.recording) return
     const { free } = stage
+    const own = { free: roamed && free ? [...free.at, ...free.turned] : undefined, zoom: free?.zoom }
+    const end = { time: time.now(), game: placeOf(stage.main()?.camera), ...own }
+    // As long as nobody plays on, the way here is the one that was given. This game may have left out some of it that
+    // the next one has again.
+    if (tape && time.steps.length === came) return { ...tape, end: { ...end, ...tape.end, ...own } }
     return {
       page,
       seed,
@@ -473,12 +480,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       files,
       begun,
       rests: time.waiting ? rests : [...rests, time.steps.length],
-      end: {
-        time: time.now(),
-        game: placeOf(stage.main()?.camera),
-        free: roamed && free ? [...free.at, ...free.turned] : undefined,
-        zoom: free?.zoom,
-      },
+      end,
     }
   }
 
@@ -644,6 +646,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     overtake()
     stage.settle()
     time.end(whole ? tape.end?.time : undefined)
+    came = time.steps.length
     const { game, free, zoom } = tape.end ?? {}
     const now = placeOf(stage.main()?.camera)
     // A start screen may have no camera yet.
