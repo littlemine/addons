@@ -77,9 +77,10 @@ function restsOf(steps: Step[], rests: number[]): Set<number> {
       starts = [steps[n - 1]?.[1] ?? 0]
     }
     const woke = steps[n]
-    // One that was set at one of these times. Others only happen to ring then.
+    // One that was set at about one of these times: a loop may ask for one more frame that does nothing. Others only
+    // happen to ring then.
     const set = woke?.[0] === 1 && rests[i + 1] !== n + 1 ? woke[4] - woke[3] : Number.NaN
-    const start = starts.findLast(t => t - set < 1)
+    const start = starts.findLast(t => t - set < SOON)
     const byHand = woke?.[0] === 2 && MEANT.test(woke[3].type)
     if (byHand) starts.push(woke[1])
     if (!woke || byHand || (start !== undefined && set - start < SOON))
