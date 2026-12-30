@@ -156,11 +156,12 @@ const pack = (what: { models?: boolean; tape?: boolean; near?: boolean } = {}) =
       // The answer to an earlier question.
       if (p && !whole !== !what.tape) return
       clearTimeout(late)
+      clearTimeout(soon)
       packed = undefined
       done(p)
     }
     // The browser draws both pages in turn. This one shows first what is going on.
-    setTimeout(() => post({ do: 'pack', ...what }), 40)
+    const soon = setTimeout(() => post({ do: 'pack', ...what }), 40)
   })
 /** Marks go on counting, so that no two in the talk have the same number. While the game looks at a click, it must not
  *  be told anything that it knows already. */

@@ -74,12 +74,12 @@ test('who goes around a wall can still go up and down, and nobody goes below a f
   const box = { left: 0, top: 0, width: 1000, height: 600 }
   const renderer = { domElement: { getBoundingClientRect: () => box } }
   const main = { camera, scene: new Scene(), renderer, area: { x: 0, y: 0, w: 1, h: 1 } }
-  const drag = (facing, ...moves) => {
+  const drag = (facing, moves, z = 0) => {
     const look = new Look(
       { main: () => main },
       {
         now: () => 0,
-        under: () => ({ point: new Vector3(0, 1, 0), facing }),
+        under: () => ({ point: new Vector3(0, 1, z), facing }),
         moved() {},
         click() {},
       },
@@ -90,8 +90,19 @@ test('who goes around a wall can still go up and down, and nobody goes below a f
     return look.camera().at
   }
   // To the back of the wall, and up there.
-  const behind = drag(new Vector3(0, 0, 1), [700, 300], [800, 300], [800, 350])
+  const behind = drag(new Vector3(0, 0, 1), [
+    [700, 300],
+    [800, 300],
+    [800, 350],
+  ])
   assert.ok(behind.z < -3, `they are at ${behind.z}`)
   assert.ok(behind.y > 3, `they are ${behind.y} high`)
-  assert.ok(drag(new Vector3(0, 1, 0), [500, 280], [500, 200], [500, 100]).y > 1, 'above the floor')
+  const floor = new Vector3(0, 1, 0)
+  const down = [280, 200, 100].map(y => [500, y])
+  assert.ok(drag(floor, down).y > 1, 'above the floor')
+  // A street that they hold far away from them, where it is nearly level with their eyes. A hand goes to the
+  // side first, and then up in small steps.
+  const steps = Array.from({ length: 40 }, (_, i) => [520, 300 + i])
+  assert.ok(drag(floor, steps, -60).y > 10, 'up from a distant floor')
+  assert.ok(drag(floor, down, -60).y > 1, 'and not below that')
 })

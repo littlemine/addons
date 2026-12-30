@@ -138,8 +138,10 @@ export class Look {
     // no floor: who goes around it to its back can still go up and down there.
     const level = facing && Math.abs(facing.dot(camera.up)) > 0.5
     const floor = facing ? (level ? facing : undefined) : out(camera.up) > 0 ? camera.up : undefined
+    // Seen from far away it is nearly level with the eye. The way up is free from there, too.
+    const least = floor ? Math.min(0.03, out(floor)) : 0
     camera.turn(point, side, rise)
-    if (!floor || out(floor) > 0.03) return
+    if (!floor || out(floor) > least) return
     camera.at.copy(stood[0])
     camera.turned.copy(stood[1])
     camera.turn(point, side, 0)
