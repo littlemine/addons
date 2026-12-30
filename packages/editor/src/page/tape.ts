@@ -59,12 +59,14 @@ const near = (wait: number) => Math.min(SOON, Math.max(5, wait / 2))
 const STRAYS = 10
 /** What a hand does to a thing. Other events, such as leaving it, may be about something that is gone already. */
 export const MEANT = /^(key|pointerdown|mousedown|click|touchstart|input|change)/
+/** From one frame to the next, where the tape has none. */
+const FRAME = 1000 / 60
 /** So many of the last steps are drawn: trails, shadows and mirrors need more than one picture. */
 const DRAWN = 40
 
 /** Returns how many steps it got through, and how often a hand reached for something that was not there. */
 export async function playBack(
-  { steps, signs, files = [], end }: Tape,
+  { steps, signs, files = [], end, rests }: Tape,
   game: Player,
 ): Promise<{ through: number; missed: number }> {
   let time = 0
@@ -118,12 +120,12 @@ export async function playBack(
     return came
   }
   /** The same for one kind of thing: the more often it does not come, the less it is waited for, and soon not at all. */
-  const hopes = () => {
+  const hopes = (wait = hope) => {
     let share = 1
     return async (done: () => boolean, patience = SHORT) => {
       // Even the shortest wait in every frame is a long one for a whole tape.
       if (done() || share < 0.01) return done()
-      const came = await hope(done, share * patience)
+      const came = await wait(done, share * patience)
       if (!came) share /= 4
       return came
     }
@@ -150,9 +152,10 @@ export async function playBack(
   /** How often each file had come. */
   const had = new Map<string, number>()
   let read = 0
-  const loads = hopes()
+  // What timers have used up says nothing about files. These have bounds of their own.
+  const loads = hopes(until)
   /** One that is not on the tape may never come. That says nothing about the others. */
-  const news = hopes()
+  const news = hopes(until)
   const isNew = (step: number) => {
     for (const { ways } of game.coming())
       if (ways[0] && !ways[0].due && step - ways[0].since > NEW) return true
@@ -182,6 +185,14 @@ export async function playBack(
   const strays = async () => {
     for (let n = 0; n < STRAYS && game.stray(time, soon); n++) await game.turn()
   }
+  const resting = new Set(rests)
+  const last = steps.findLastIndex(s => s[0] === 2 && MEANT.test(s[3].type))
+  /** The step from which on the game asks for no frame, though the tape has some. */
+  let asleep: number | undefined
+  /** When the game had its last frame, or asked for its first one within a step. What asks for one in between has waited
+   *  for something else, and that takes another time on every run. */
+  let framed: number | undefined
+  const waits = () => game.ready([0, time, []])
   let next = 0
   /** When the last objects came, and when the game did something last or was told to. A mere move of the hand is
    *  nothing. */
@@ -193,6 +204,15 @@ export async function playBack(
   await arrive(1)
   for (const [i, step] of steps.entries()) {
     if (step[0] === 3) continue
+    // The loop goes on now where it rested then.
+    while (framed !== undefined && resting.has(i) && framed + FRAME < step[1] && waits()) {
+      framed += FRAME
+      time = Math.max(time, framed)
+      await strays()
+      game.repeat([0, time, []])
+      if (!waits()) framed = undefined
+      await game.turn()
+    }
     time = step[1]
     await strays()
     while (signs[next] && signs[next]![0] < i) next++
@@ -210,7 +230,14 @@ export async function playBack(
     let there = true
     if (step[0] === 0) {
       // What took long then may take as long again.
-      if (!ready() && !(await until(ready, PATIENCE + 2 * then, then))) return { through: i, missed }
+      if (ready() || (asleep === undefined && (await until(ready, PATIENCE + 2 * then, then))))
+        asleep = undefined
+      else {
+        // It rests now where it did not then. A hand that wakes it may still be on the tape.
+        asleep ??= i
+        if (i > last) return { through: asleep, missed }
+        there = false
+      }
     } else if (step[0] === 1) {
       there = await timers.get(step[3])!(ready)
       rings.get(step[3])!.shift()
@@ -225,8 +252,11 @@ export async function playBack(
     }
     const drawn = i >= steps.length - DRAWN
     if (drawn) game.draw(true)
+    const waited = waits()
     if (there) game.repeat(step)
-    if (drawn && step[0] === 0) await game.frame()
+    if (!waits()) framed = undefined
+    else if (there && (step[0] === 0 || !waited)) framed = time
+    if (there && drawn && step[0] === 0) await game.frame()
     else if (there) await game.turn()
     // What came after a step that is left out comes all the same.
     await arrive(i + 1)

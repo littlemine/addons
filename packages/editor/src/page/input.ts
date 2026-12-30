@@ -98,6 +98,10 @@ function markOf(el: Element): string {
   return encodeURIComponent([...mark.trim()].slice(0, 40).join(''))
 }
 
+/** What stands in it, without the numbers: prices and levels change. */
+const wordsIn = (el: Element) =>
+  encodeURIComponent([...el.textContent!.replace(/[\d\s]+/g, ' ').trim()].slice(0, 40).join(''))
+
 /** Finds an element again on the page of another run: by its id, or by its place among its siblings and its mark. */
 export function placeOf(target: EventTarget | null): string {
   if (!target || isWindow(target)) return 'window'
@@ -107,7 +111,12 @@ export function placeOf(target: EventTarget | null): string {
     if (at.id && document.getElementById(at.id) === at) return [`#${at.id}`, ...steps].join(' ')
     if (!at.parentElement) continue
     const all = twins(at)
-    steps.unshift([at.localName, all.indexOf(at), markOf(at), all.length].join(':'))
+    const mark = markOf(at)
+    // Cards of a shop differ only by what is in them.
+    const alike = !!at.firstElementChild && all.some(e => e !== at && markOf(e) === mark)
+    steps.unshift(
+      [at.localName, all.indexOf(at), mark, all.length, ...(alike ? [wordsIn(at)] : [])].join(':'),
+    )
   }
   return ['html', ...steps].join(' ')
 }
@@ -118,11 +127,13 @@ export function at(place: string): EventTarget | undefined {
   let el: Element | null | undefined =
     root === 'html' ? document.documentElement : document.getElementById(root!.slice(1))
   for (const step of steps) {
-    const [name, n, mark, of] = step.split(':')
+    const [name, n, mark, of, words] = step.split(':')
     const like: Element[] = [...(el?.children ?? [])].filter(e => e.localName === name)
     const there = like[Number(n)]
     // A new one may have come before it. If there are as many as before, only its text is another one. Else it is gone.
-    if (!mark || (there && markOf(there) === mark)) el = there
+    const same = words ? like.filter(e => markOf(e) === mark && wordsIn(e) === words) : []
+    if (same.length) el = same.includes(there!) ? there : same[0]
+    else if (!mark || (there && markOf(there) === mark)) el = there
     else el = like.find(e => markOf(e) === mark) ?? (like.length === Number(of) ? there : undefined)
   }
   return el ?? undefined
@@ -130,10 +141,19 @@ export function at(place: string): EventTarget | undefined {
 /** What an event of a tape is for. Keys go to whatever has the focus if the element that had it is gone. */
 const targetOf = ({ on, kind }: Heard): EventTarget | undefined =>
   at(on) ?? (kind === 'KeyboardEvent' ? (document.activeElement ?? document) : undefined)
+const HIT = /^(pointerdown|mousedown|click|touchstart)$/
+/** Whether a hand could hit it now. */
+function open(target: EventTarget): boolean {
+  const el = target as Element
+  if (!el.checkVisibility) return true
+  return el.checkVisibility({ visibilityProperty: true }) && getComputedStyle(el).pointerEvents !== 'none'
+}
 /** Whether an event of a tape can happen again. Nobody but the creator can choose a file of theirs. */
 export function reaches(event: Heard): boolean {
   const { value } = event
   const el = targetOf(event)
+  // What an edit has hidden is as good as gone.
+  if (el && HIT.test(event.type) && !event.unseen && !open(el)) return false
   return !!el && !(value !== undefined && (el as Partial<HTMLInputElement>).type === 'file')
 }
 
@@ -178,6 +198,7 @@ function write(e: Event): Heard {
     const el = e.target as HTMLInputElement
     out.value = el.type === 'checkbox' || el.type === 'radio' ? String(el.checked) : el.value
   }
+  if (e.target && HIT.test(e.type) && !open(e.target)) out.unseen = true
   if (e.type === 'pointerlockchange')
     out.value = document.pointerLockElement ? placeOf(document.pointerLockElement) : ''
   if (e.type === 'visibilitychange') out.value = document.visibilityState
@@ -208,6 +229,9 @@ export class Input {
   private own = false
   /** On a tape: the element that the game had locked the pointer to. */
   private lockedOnTape?: Element | null
+  /** What the game has heard last: whether the page is in sight, and that the keys have gone elsewhere. */
+  private sight: string = document.visibilityState
+  private blurred = false
   /** On a tape: whether the page was in sight. */
   private sightOnTape?: string
   /** The agent plays. There is no hand that could get the pointer from the browser. */
@@ -313,7 +337,12 @@ export class Input {
 
   private see(e: Event) {
     // What the game sends to itself comes again by itself when the tape is played.
-    if (this.own || !e.isTrusted) return
+    if (!e.isTrusted || (this.own && this.trying)) return
+    // What a browser adds to an event of a tape, such as the change of a box that is clicked, comes from there, too.
+    if (this.own && this.held) {
+      e.preventDefault()
+      return e.stopImmediatePropagation()
+    }
     const { type } = e
     const key = e as KeyboardEvent
     const pointer = e as PointerEvent
@@ -342,9 +371,12 @@ export class Input {
       this.holding.clear()
       this.buttons = 0
     }
+    const { isContentEditable, tagName = '', type: sort = '' } = e.target as HTMLInputElement
+    // Nobody types into a slider or a box.
     const field =
-      (e.target as Partial<HTMLElement>).isContentEditable ||
-      /^(INPUT|TEXTAREA)$/.test((e.target as Element).tagName ?? '')
+      isContentEditable ||
+      (/^(INPUT|TEXTAREA)$/.test(tagName) &&
+        !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(sort))
     if ((type === 'keydown' || type === 'keyup') && key.code === this.hotkey && (this.held || !field)) {
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -440,6 +472,8 @@ export class Input {
       for (const t of Array.from((e as TouchEvent).changedTouches))
         if (type === 'touchstart' || type === 'touchmove') this.touchesTold.set(t.identifier, t)
         else this.touchesTold.delete(t.identifier)
+    if (type === 'visibilitychange') this.sight = document.visibilityState
+    if (/^(blur|focus)$/.test(type) && isWindow(e.target)) this.blurred = type === 'blur'
     if (type === 'blur' && isWindow(e.target)) {
       this.told.clear()
       this.presses.clear()
@@ -506,9 +540,17 @@ export class Input {
     this.letGo({ down: new Set(), holding: new Map(), buttons: 0, touches: new Set() })
   }
 
-  /** Tells the game what is not pressed any more. */
+  /** Tells the game what is not pressed any more, and that it is looked at. */
   private letGo({ down, holding, buttons, touches: fingers }: Hands) {
     this.say(() => {
+      if (this.sight !== document.visibilityState) {
+        this.sight = document.visibilityState
+        this.send(document, new Event('visibilitychange', { bubbles: true }))
+      }
+      if (this.blurred && (this.trying || document.hasFocus())) {
+        this.blurred = false
+        this.send(window, new FocusEvent('focus'))
+      }
       const to = document.activeElement ?? document
       for (const [code, init] of [...this.told])
         if (!down.has(code)) {

@@ -94,6 +94,19 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight)
 })
 
+// It sleeps while the player is elsewhere, and the button for the start is gone after it.
+const menu = { awake: true, fog: 0, bought: [], starts: 0 }
+addEventListener('blur', () => (menu.awake = false))
+addEventListener('focus', () => (menu.awake = true))
+document.querySelector('#menu input').addEventListener('change', () => menu.fog++)
+for (const card of document.querySelectorAll('#menu div button'))
+  card.addEventListener('click', () => menu.bought.push(card.lastChild.textContent))
+const start = document.querySelector('#start')
+start.addEventListener('click', () => {
+  menu.starts++
+  start.hidden = true
+})
+
 /** Every lost round is written down, and the game starts again. */
 const open = indexedDB.open('crates')
 open.onupgradeneeded = () => open.result.createObjectStore('rounds', { autoIncrement: true })
@@ -147,6 +160,7 @@ window.game = () => ({
   crates: crates.map(c => c.mesh.position.toArray()),
   words: document.querySelector('#score').textContent,
   blown,
+  menu: { ...menu, bought: menu.bought.join() },
   longest,
   farthest: Number(localStorage.farthest),
 })

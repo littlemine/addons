@@ -68,6 +68,8 @@ export interface Heard {
   on: string
   init: Record<string, unknown>
   value?: string
+  /** No hand could have hit it even then, such as a checkbox behind its label. */
+  unseen?: true
 }
 /** How many objects had been put into scenes, how many random numbers drawn, and in how many places the game listened for
  *  a hand. */
@@ -86,6 +88,8 @@ export interface Tape {
   files?: [step: number, url: string, asked: number][]
   /** When the page's scripts had run. */
   begun?: Signs
+  /** The steps before which the game had asked for no frame. */
+  rests?: number[]
   /** Where the creator was when the tape ended. */
   end?: { time?: number; game?: number[]; free?: number[]; zoom?: number }
 }

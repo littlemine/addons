@@ -132,6 +132,8 @@ const cover = h(
   ),
 )
 document.body.append(game, svg, side, fold, cover, pill)
+// Many a game begins with a key.
+game.focus()
 
 // ---- To and from the game ----
 const post = (m: ToGame) => game.contentWindow?.postMessage(m, origin)

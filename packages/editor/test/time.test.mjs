@@ -930,3 +930,84 @@ test('the same seed gives the same numbers, spread over 0 to 1', () => {
   assert.ok(list.every(v => v >= 0 && v < 1))
   assert.ok(Math.abs(list.reduce((s, v) => s + v) / list.length - 0.5) < 0.02)
 })
+
+/** A round of a game takes so many frames. Then the game asks for none until a hand begins the next round. */
+function rounds(time, life) {
+  const seen = { rounds: 0, frames: 0, left: 0 }
+  const loop = () => {
+    seen.frames++
+    if (--seen.left > 0) time.requestFrame(loop)
+  }
+  const press = () => {
+    if (seen.left > 0) return
+    seen.rounds++
+    seen.left = life
+    time.requestFrame(loop)
+  }
+  return { seen, press }
+}
+/** Plays with the same hands: a round, a rest, and a part of the next round. */
+function live(life) {
+  const b = browser()
+  const time = new Time(b.host)
+  const rests = []
+  time.before = () => time.waiting || rests.push(time.steps.length)
+  const { seen, press } = rounds(time, life)
+  const click = { type: 'click', kind: 'MouseEvent', on: '#go', init: {} }
+  b.pass(100)
+  for (const ms of [1600, 800]) {
+    time.heard(click)
+    press()
+    b.pass(ms)
+  }
+  time.hold()
+  return { seen, tape: { steps: time.steps, signs: [], rests } }
+}
+async function edited(tape, life) {
+  const later = browser()
+  const time = new Time(later.host)
+  time.begin(tape.steps[0])
+  const { seen, press } = rounds(time, life)
+  const { through } = await replay(tape, {
+    repeat: step => time.repeat(step, press),
+    ready: step => step[0] === 2 || time.waiting,
+    stray: time.stray.bind(time),
+  })
+  return { ...seen, whole: through === tape.steps.length }
+}
+
+test('a round that an edit has made shorter or longer ends when it ends', async () => {
+  const { tape, seen } = live(60)
+  assert.deepEqual(await edited(tape, 60), { ...seen, whole: true })
+  // The hand that begins the next round is still on the tape.
+  assert.deepEqual(await edited(tape, 30), { ...live(30).seen, whole: false })
+  // The tape has no frames for the rest of the first round. The game gets them all the same.
+  const longer = await edited(tape, 80)
+  const { frames, left } = live(80).seen
+  assert.deepEqual([longer.rounds, longer.whole], [2, true])
+  assert.ok(Math.abs(longer.frames - frames) < 3 && Math.abs(longer.left - left) < 3, `${longer.frames}`)
+})
+
+test('timers that an edit has moved do not use up the time for its files', async () => {
+  // Each rings twice, and the changed game has set none of them. Then a file comes that takes a moment.
+  const steps = [[3, 0, []]]
+  for (let i = 1; i <= 80; i++) steps.push([1, i * 16, [], 500 + (i >> 1), i * 16])
+  const last = steps.push([0, 1400, [1400]]) - 1
+  let clock = 0
+  let asked
+  let seen
+  const came = () => asked !== undefined && clock - asked > 300
+  await replay(
+    { steps, signs: [], files: [[last, 'wave.glb', last - 1]] },
+    {
+      now: () => (clock += 5),
+      ready: ([kind]) => kind !== 1,
+      hand(step) {
+        if (step === last) asked ??= clock
+      },
+      coming: () => (came() ? [] : [{ url: 'wave.glb', came: 0, ways: [{ due: [last], since: last - 1 }] }]),
+      repeat: () => (seen = came()),
+    },
+  )
+  assert.ok(seen)
+})

@@ -43,6 +43,7 @@ const filesOf = root =>
 function agent(root) {
   const heard = []
   const file = join(root, 'main.js')
+  const page = join(root, 'index.html')
   let end
   let say
   return {
@@ -69,6 +70,14 @@ function agent(root) {
           .replace(/PLAYER_SIZE = \d/, `PLAYER_SIZE = ${size}`)
           .replace('const crates', `${hat}const crates`),
       )
+      // Another card before the others, and no button for the start.
+      if (size === 2)
+        writeFileSync(
+          page,
+          readFileSync(page, 'utf8')
+            .replace('<button><i>1</i>', '<button><i>0</i><b>Scarf</b></button><button><i>1</i>')
+            .replace('id="start"', 'id="start" hidden'),
+        )
       const play = [
         { keys: ['KeyD'], seconds: 1 },
         size === 3 ? { keys: ['KeyR'], seconds: 3 } : { keys: ['KeyA', 'Mouse'], seconds: 0.5 },
@@ -149,13 +158,24 @@ async function run(browser, build, port, dense) {
 
     // It is played with its own keys.
     await page.mouse.move(400, 300)
-    await frame().evaluate(() => window.focus())
     await page.keyboard.down('KeyD')
     await wait(600)
     await page.keyboard.up('KeyD')
     await wait(500)
     const played = await game()
     assert.ok(played.player[0] > 1.5, `the player went to ${played.player[0]}`)
+    // The creator has gone elsewhere, comes back, pauses and plays on. The game hears that they are there again.
+    await page.evaluate(() => document.activeElement.blur())
+    await wait(100)
+    assert.equal((await game()).menu.awake, false)
+    await page.click('#pill')
+    await page.click('text=Play on')
+    await wait(100)
+    assert.ok((await game()).menu.awake, 'the game is awake')
+    for (const words of ['Start', 'Boots', 'Fog']) await frame().click(`text=${words}`)
+    await wait(200)
+    const { menu } = await game()
+    assert.deepEqual(menu, { awake: true, fog: 1, bought: 'Boots', starts: 1 })
 
     // Paused, nothing of it moves, whatever the creator does.
     await page.keyboard.press('Backquote')
@@ -237,7 +257,7 @@ async function run(browser, build, port, dense) {
     assert.match(first.text, /Group "player" > Mesh.*main\.js:3\d/)
     assert.match(second.text, /Mesh "ground"/)
     // A hint of the game that has faded away is not there to read.
-    assert.match(first.text, /Words on the page: \d+ after \d+ s\n/)
+    assert.match(first.text, /Words on the page: \d+ after \d+ s Fog 1 Hat 2 Boots\n/)
     assert.ok(first.pictures.length === 2 && first.pictures.every(p => p.startsWith('/9j/')))
     assert.equal(editor.desk.state.wishes.length, 1, 'two rounds are one wish')
 
@@ -257,11 +277,13 @@ async function run(browser, build, port, dense) {
     // From behind and nearer by, where it wanted to look.
     assert.ok(behind / whole > 6, `${behind / whole} times as much of it from there`)
 
-    // The changed game is where the creator was. Nothing that the agent has played is in it, or kept.
+    // The changed game is where the creator was. Nothing that the agent has played is in it, or kept. Boots are still
+    // boots, and nobody can press a button that is not there any more.
     await page.waitForFunction(() => !document.body.classList.contains('returning'))
     const back = await game()
     assert.equal(back.size, 2)
-    alike({ ...back, size: 1, longest: 0 }, { ...there, longest: 0 })
+    const begun = { ...menu, starts: 0 }
+    alike({ ...back, size: 1, longest: 0 }, { ...there, menu: begun, longest: 0 })
 
     // It was not enough yet.
     await page.click('text=Go on with this')
@@ -271,7 +293,7 @@ async function run(browser, build, port, dense) {
     await page.waitForFunction(() => !document.body.classList.contains('returning'))
     alike(
       { ...(await game()), size: 1, longest: 0 },
-      { ...there, longest: 0 },
+      { ...there, menu: begun, longest: 0 },
       'one more object moves no other',
     )
     assert.equal((await game()).size, 3)

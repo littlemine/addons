@@ -139,6 +139,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
   // ---- The tape ----
   const signs: Tape['signs'] = []
   const files: NonNullable<Tape['files']> = []
+  const rests: number[] = []
   // What a model holds within itself has another address each time.
   made.arrived = (url, asked) => /^(blob|data):/.test(url) || files.push([time.steps.length, url, asked])
   made.steps = () => time.steps.length
@@ -150,6 +151,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
   time.before = () => {
     stage.settle()
     closely = 0
+    if (!time.waiting) rests.push(time.steps.length)
     const [, objects = 0, drawn = 0, heard = 0] = signs.at(-1) ?? []
     if (made.count !== objects || chances !== drawn || ears !== heard)
       signs.push([time.steps.length, made.count, chances, ears])
@@ -475,6 +477,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       signs,
       files,
       begun,
+      rests,
       end: {
         time: time.now(),
         game: placeOf(stage.main()?.camera),

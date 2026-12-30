@@ -14,6 +14,12 @@
         left: 8px;
         color: white;
       }
+      #menu {
+        position: fixed;
+        top: 40px;
+        left: 8px;
+        width: 180px;
+      }
     </style>
     <script type="importmap">
       { "imports": { "three": "./three/THREE_BUILD" } }
@@ -21,6 +27,14 @@
   </head>
   <body>
     <div id="score"></div>
+    <div id="menu">
+      <label><input type="checkbox" /> Fog</label>
+      <div>
+        <button><i>1</i><b>Hat</b></button>
+        <button><i>2</i><b>Boots</b></button>
+      </div>
+      <button id="start">Start</button>
+    </div>
     <div style="opacity: 0"><b>Move with D</b></div>
     <script type="module" src="./main.js"></script>
   </body>
