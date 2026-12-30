@@ -214,7 +214,6 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       const { point, facing } = (camera && picker.spot(camera, x, y, true)) ?? {}
       return point && { point, facing }
     },
-    room: (camera, to) => picker.room(camera, to),
     moved: () => {
       if (!roamed || placed) tell({ is: 'free', roamed: (roamed = true) })
       placed = false
@@ -352,9 +351,9 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     }
   }
 
-  /** The creator's own view is there again, after pictures that are only for the agent. */
-  function restore() {
-    sight.choose(stage.free)
+  /** The creator's own view is there again, after pictures that are only for the agent. `away`: from elsewhere. */
+  function restore(away = false) {
+    if (away) sight.choose(stage.free)
     stage.repeat()
     stale = SHARP
   }
@@ -371,7 +370,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       const picture = piece(n, box.left + x * box.width, box.top + y * box.height)
       return picture ? [{ n, picture }] : []
     })
-    if (spots.length) restore()
+    if (spots.length) restore(spots.some(s => s.from))
     return out
   }
 

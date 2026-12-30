@@ -450,9 +450,10 @@ test('the only page of a folder is the game, whatever its name', async t => {
   const start = () =>
     edit({ target: root, home, port: 5494, setup: { agent: 'claude', programs: [] }, agent: { stop() {} } })
   await assert.rejects(start(), /no page\. Name the folder/)
-  writeFileSync(join(root, 'my game.html'), '<p>A game')
+  writeFileSync(join(root, 'my game.htm'), '<p>A game')
   const running = await start()
-  assert.match(running.game, /\/my%20game\.html$/)
+  assert.match(running.game, /\/my%20game\.htm$/)
+  assert.match((await fetch(running.game)).headers.get('content-type'), /html/)
   await running.close()
   writeFileSync(join(root, 'about.html'), '<p>About')
   await assert.rejects(start(), /several pages\. Name the folder/)
@@ -1145,6 +1146,28 @@ test('nor in a wish that goes on, after a look before its next change', async t 
   await until('done')
   assert.match(heard[3], /did so before you changed anything.*\njump is not/)
   assert.doesNotMatch(heard[4], /went wrong after your change/)
+})
+
+test('a crash that a wish has left is its own, also after a look at it', async t => {
+  const crash = 'player.jump is not a function'
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  const { heard, say, until, read } = setup(
+    t,
+    [
+      change('let size = 2 // crashes\n', done('You can jump.')),
+      () => done('You can jump. That is none of mine.'),
+      () => ({ ...done('Let me see.'), views }),
+      change('let size = 3 // crashes\n', done('Mended.')),
+      change('let size = 4\n', done('Really mended.')),
+      () => done('Really mended.'),
+    ],
+    () => ({ errors: read().includes('crashes') ? [crash] : [], off: 0, picture: picture('now') }),
+  )
+  await say('Let me jump.', { pack })
+  assert.deepEqual((await until('done')).open, [crash])
+  await say('It crashes. Mend that.', { on: true, pack })
+  assert.equal((await until('done')).open, undefined)
+  assert.match(heard[4], /went wrong after your change:\nplayer\.jump/)
 })
 
 test('the limit of a day that changed nothing says nothing about the game', async t => {

@@ -12,8 +12,6 @@ export interface Spot {
 export interface LookHost {
   /** What is under a point of the window, in the world. */
   under(x: number, y: number): Spot | undefined
-  /** How far from a point the camera sees most, if there are walls between. */
-  room(camera: FreeCamera, to: Vector3): number
   click(x: number, y: number): void
   moved(): void
   now(): number
@@ -41,19 +39,6 @@ interface Drag {
   going?: { camera: FreeCamera; around?: Spot }
 }
 
-/** A camera on its way around a point, or away from it. */
-interface Way {
-  camera: FreeCamera
-  to: Vector3
-  /** How far away the hand has it, and how far it is, if there is a wall between. */
-  far: number
-  near: number
-  /** When it was last seen whether there is one, how long that took, and whether it has moved since. */
-  looked: number
-  took: number
-  due: boolean
-}
-
 export class Look {
   private readonly stage: Stage
   private readonly host: LookHost
@@ -65,7 +50,6 @@ export class Look {
   /** What was found last, and whether the camera has moved since. */
   private last?: { x: number; y: number; at: [number, number]; spot?: Spot }
   private moved = false
-  private way?: Way
 
   constructor(stage: Stage, host: LookHost) {
     this.stage = stage
@@ -76,7 +60,7 @@ export class Look {
   home() {
     this.drag = undefined
     this.keys.clear()
-    this.reach = this.last = this.way = undefined
+    this.reach = this.last = undefined
     this.stage.free = undefined
   }
 
@@ -140,16 +124,8 @@ export class Look {
     const dy = y - d.y
     d.x = x
     d.y = y
-    if (d.side) {
-      camera.move(-dx * pixel, dy * pixel)
-      this.way = undefined
-    } else if (around) {
-      const way = this.from(camera, around.point)
-      camera.near(way.to, way.far / camera.at.distanceTo(way.to))
-      this.orbit(camera, around, (2 * Math.PI * dx) / height, (2 * Math.PI * dy) / height)
-      camera.near(way.to, way.near / way.far)
-      way.due = true
-    }
+    if (d.side) camera.move(-dx * pixel, dy * pixel)
+    else if (around) this.orbit(camera, around, (2 * Math.PI * dx) / height, (2 * Math.PI * dy) / height)
     // The sky is taken by the hand and turned.
     else camera.turn(camera.at.clone(), (-dx * 2) / height, (-dy * 2) / height)
     this.went()
@@ -176,12 +152,7 @@ export class Look {
     const camera = this.camera()
     if (!camera) return
     if (under) {
-      const { way } = this
-      // It has its back to a wall.
-      if (by > 1 && way?.to === under.point && way.near < way.far) return
       camera.near(under.point, by)
-      this.way = undefined
-      if (by > 1) this.from(camera, under.point).due = true
       this.reach = this.depth(camera, under.point)
     } else camera.move(0, 0, (1 - by) * this.far(camera))
     this.went()
@@ -196,27 +167,6 @@ export class Look {
     }
   }
 
-  private from(camera: FreeCamera, to: Vector3): Way {
-    if (this.way?.to === to && this.way.camera === camera) return this.way
-    const far = camera.at.distanceTo(to)
-    return (this.way = { camera, to, far, near: far, looked: 0, took: 0, due: false })
-  }
-
-  /** In a room, a camera that goes around something would soon be outside, with nothing but the wall to see. So it stays
-   *  before the wall, and goes back out where there is none. */
-  private stay(way: Way) {
-    const { camera, to } = way
-    const now = this.host.now()
-    if (camera.flat || now - way.looked < way.took * 2) return
-    way.due = false
-    camera.near(to, way.far / camera.at.distanceTo(to))
-    way.near = this.host.room(camera, to)
-    camera.near(to, way.near / way.far)
-    way.looked = this.host.now()
-    way.took = way.looked - now
-    this.went()
-  }
-
   private went() {
     this.moved = true
     this.host.moved()
@@ -224,7 +174,6 @@ export class Look {
 
   /** Runs on each of the screen's frames while the game is held. */
   frame() {
-    if (this.way?.due) this.stay(this.way)
     const now = this.host.now()
     const camera = this.keys.size ? this.camera() : undefined
     const passed = Math.min(0.1, (now - this.flown) / 1000)
@@ -235,7 +184,6 @@ export class Look {
       const [right, up, ahead] = FLY[k]!
       camera.move(right * step, up * step, ahead * step)
     }
-    this.way = undefined
     this.went()
   }
 

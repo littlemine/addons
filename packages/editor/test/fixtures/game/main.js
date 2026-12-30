@@ -104,12 +104,14 @@ function lose() {
 
 let score = 0
 let longest = 0
+window.frames = 0
 let last = performance.now()
 const began = Date.now()
 function loop(now) {
   requestAnimationFrame(loop)
   const dt = (now - last) / 1000
   longest = Math.max(longest, dt)
+  window.frames++
   last = now
   player.position.x += ((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * 5 * dt
   player.position.z += ((keys.KeyS ? 1 : 0) - (keys.KeyW ? 1 : 0)) * 5 * dt

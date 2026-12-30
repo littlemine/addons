@@ -537,23 +537,43 @@ test('the address of the game is the one that has a page, however the command sa
   }
 })
 
-test('a server that names only its port is found, and not one that somebody else has there', async t => {
-  const other = createServer((_, r) => r.writeHead(200, { 'content-type': 'text/html' }).end('another'))
+test('a server that names only its port is found, and none that somebody else has there', async t => {
+  const pages = text => createServer((_, r) => r.writeHead(200, { 'content-type': 'text/html' }).end(text))
+  const other = pages('another')
   await new Promise(done => other.listen(0, '127.0.0.1', done))
   t.after(() => other.close())
-  const { root } = folder(t, {
-    'package.json': '{"scripts":{"dev":"node serve.js"}}',
-    'serve.js': `
-      console.log('Something is already running on port ${other.address().port}.')
-      const server = require('node:http').createServer((q, r) => r.writeHead(200, { 'content-type': 'text/html' }).end('the game'))
-      server.listen(0, '127.0.0.1', () => console.log('Server listening on port ' + server.address().port))`,
-  })
-  const game = await serveGame({ root, port: 0, script: () => '', editor: () => '' })
-  try {
-    assert.match(await (await fetch(game.url, { headers: { accept: 'text/html' } })).text(), /the game/)
-  } finally {
-    await game.close()
+  const taken = other.address().port
+  const opened = async (...lines) => {
+    const { root } = folder(t, {
+      'package.json': '{"scripts":{"dev":"node serve.js"}}',
+      'serve.js': `
+        const serve = text => new Promise(done => {
+          const server = require('node:http').createServer((q, r) => r.writeHead(200, { 'content-type': 'text/html' }).end(text))
+          server.listen(0, '127.0.0.1', () => done(server.address().port))
+        })
+        void (async () => { ${lines.join('\n')} })()`,
+    })
+    const game = await serveGame({ root, port: 0, script: () => '', editor: () => '' })
+    try {
+      return await (await fetch(game.url, { headers: { accept: 'text/html' } })).text()
+    } finally {
+      await game.close()
+    }
   }
+  const only = "console.log('Server listening on port ' + (await serve('the game')))"
+  const [alone, beside, moved] = await Promise.all([
+    opened(`console.log('Something is already running on port ${taken}.')`, only),
+    // A game for several players, whose server gives out what was built last week.
+    opened(
+      "console.log('Server running on port ' + (await serve('an old build')))",
+      "setTimeout(async () => console.log('Local: http://localhost:' + (await serve('the game')) + '/'), 1500)",
+    ),
+    opened(
+      `console.log('http://0.0.0.0:${taken} is already in use. Trying another port.')`,
+      "console.log('Serving at http://127.0.0.1:' + (await serve('the game')))",
+    ),
+  ])
+  assert.deepEqual([alone, beside, moved], ['the game', 'the game', 'the game'])
 })
 
 test('the game’s own server ends with the editor, whatever ends that', { timeout: 20_000 }, async t => {

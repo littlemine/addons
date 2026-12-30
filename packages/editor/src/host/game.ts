@@ -40,6 +40,7 @@ export interface GameOptions {
 
 const KINDS: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -97,6 +98,8 @@ const isOurs = ({ headers }: IncomingMessage) => /^127\.0\.0\.1:\d+$/.test(heade
 const PLACE = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(:\d+)?([/?#][^\s)'"`,;<>\]}]*)?/g
 /** Some name only their port: "Server listening on port 3000". */
 const PORT = /\b(?:listening|running|serving|started|ready)\b.*?(?:\bport|\bon|:)\W{0,3}(\d{4,5})\b/i
+/** So long another server may take to name its whole address, in milliseconds. */
+const BARE = 3000
 /** After so long without a page the creator hears what is waited for, in milliseconds. */
 const PATIENCE = 10_000
 /** The rest of a line that comes in pieces is there by then. */
@@ -135,6 +138,8 @@ function serve(
     const said: string[] = []
     const named = new Set<string>()
     let settled = false
+    /** One of them was a whole address, not only a port. */
+    let whole = false
     const settle = (address: string) => {
       if (settled) return
       settled = true
@@ -147,14 +152,17 @@ function serve(
       )
     }
     /** The game's own API may name an address, too, and be the first. The game is the one that has a page. */
-    const ask = async (address: string) => {
+    const ask = async (address: string, bare: boolean) => {
       const headers = { accept: 'text/html,*/*' }
       while (!settled) {
         const answer = await fetch(address, { headers }).catch(() => undefined)
         void answer?.body?.cancel()
         if (answer?.ok && /html/.test(answer.headers.get('content-type') ?? '')) {
+          // A server that names only its port may stand beside the game's own, and give out an old build.
+          if (bare) await sleep(BARE)
+          if (bare && whole) await sleep(BARE)
           // Some tools have a page as well. They name it after the game's, and it may be there sooner.
-          if (address !== [...named][0]) await sleep(1000)
+          else if (!bare && address !== [...named][0]) await sleep(1000)
           settle(address)
         }
         await sleep(300)
@@ -172,14 +180,16 @@ function serve(
         )
     }
     setTimeout(remind, PATIENCE).unref()
-    const seek = (line: string) => {
+    const seek = (text: string) => {
       // One that somebody else has there is not the game.
-      const port = /\balready\b|\bin use\b|https?:/i.test(line) ? undefined : line.match(PORT)?.[1]
+      const line = text.replace(/\S+ is (already )?in use\b/gi, '')
+      const port = /\balready\b|https?:/i.test(line) ? undefined : line.match(PORT)?.[1]
+      whole ||= !port && line.search(PLACE) >= 0
       for (const [place] of (port ? `http://localhost:${port}` : line).matchAll(PLACE)) {
         const found = place.replace(/[.:!?]+$/, '').replace(/\/\/(0\.0\.0\.0|\[::\])/, '//127.0.0.1')
         if (settled || named.has(found)) continue
         named.add(found)
-        void ask(found)
+        void ask(found, !!port)
         if (named.size === 1) setTimeout(remind, PATIENCE).unref()
       }
     }

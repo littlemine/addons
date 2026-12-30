@@ -2,7 +2,7 @@
 // the game's folder with tools for files, and with the programs that the creator has allowed.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { basename, isAbsolute, join, relative } from 'node:path'
 import type { Part, Spot, Triple } from '../messages.ts'
 import { ANSWER, type Answer, PARTS, SECONDS } from './brief.ts'
 import type { Setup } from './setup.ts'
@@ -107,6 +107,13 @@ export function answerOf(value: unknown): Answer {
 }
 
 /** Claude Code, `claude`. It stays between turns, so that what it has read is still there. */
+/** A file by its place in the project. Of one elsewhere, such as a picture that the agent has made for itself, the name
+ *  is enough. */
+function called(root: string, path: string) {
+  const own = relative(root, path)
+  return own.startsWith('..') || isAbsolute(own) ? basename(path) : own
+}
+
 export class Claude implements Agent {
   private readonly setup: Setup
   private readonly place: Place
@@ -181,7 +188,7 @@ export class Claude implements Agent {
   }
 
   private name(tool: string, input: Record<string, string> = {}): string {
-    const file = input.file_path && relative(this.place.root, input.file_path)
+    const file = input.file_path && called(this.place.root, input.file_path)
     if (tool === 'Read') return `Reading ${file}`
     if (tool === 'Edit' || tool === 'Write') return `Changing ${file}`
     if (tool === 'Bash') return `Running ${String(input.command ?? '').slice(0, 80)}`
@@ -263,7 +270,7 @@ export class Codex implements Agent {
       if (item?.type === 'agent_message') last = item.text
       if (item?.type === 'command_execution') doing(`Running ${String(item.command).slice(0, 80)}`)
       if (item?.type === 'file_change')
-        doing(`Changing ${item.changes?.map((c: { path: string }) => relative(root, c.path)).join(', ')}`)
+        doing(`Changing ${item.changes?.map((c: { path: string }) => called(root, c.path)).join(', ')}`)
     })
     child.stdin!.end(this.thread ? text : `${instructions}\n\n${text}`)
     await new Promise<void>((done, fail) => {

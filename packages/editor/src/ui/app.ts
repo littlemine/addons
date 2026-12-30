@@ -159,7 +159,8 @@ const pack = (what: { models?: boolean; tape?: boolean; near?: boolean } = {}) =
       packed = undefined
       done(p)
     }
-    post({ do: 'pack', ...what })
+    // The browser draws both pages in turn. This one shows first what is going on.
+    setTimeout(() => post({ do: 'pack', ...what }), 40)
   })
 /** Marks go on counting, so that no two in the talk have the same number. While the game looks at a click, it must not
  *  be told anything that it knows already. */
@@ -619,6 +620,9 @@ function show() {
               post({ do: 'unpin', n })
               count()
               show()
+              // This button is gone, and the keys would be lost with it.
+              if (pins.size || words.value) words.focus()
+              else game.focus()
             },
           },
           '×',

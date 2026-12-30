@@ -46,17 +46,11 @@ const ADDITIVE = 2
 const AROUND = 3
 /** So far away, in pixels, the picture is measured too, to see how a surface lies. */
 const ASIDE = 24
-/** What is still between when the camera goes this far aside, as a part of its distance, is a wall. */
-const WIDE = 0.1
-/** A place with less room than this, as a part of the same, is a niche. */
-const NICHE = 0.2
 /** Between near and far, the near plane stops so often. Then the place is halved, for a click or for a drag. */
 const STOPS = 16
 const [FINE, ROUGH] = [11, 4]
 /** So many triangles are tested for a guess. Those that bones move take longer. */
 const MOST_TRIANGLES = 1_500_000
-/** The same while the camera goes around something, many times a second. */
-const WALLS = 500_000
 const BONES = 30
 /** Some pictures take so many repeats to come to rest. */
 const REST = 40
@@ -86,27 +80,24 @@ export class Picker {
     this.made = made
   }
 
-  /** Everything that a line meets. */
-  private meets(camera: FreeCamera, caster: Raycaster, most = MOST_TRIANGLES): Intersection[] {
+  /** What a line through a point of the picture meets, the nearest first. What only glows is told apart. */
+  private line(camera: FreeCamera, x: number, y: number): Hit[] {
+    const caster = this.caster(camera, x, y)
     const { mask } = (camera.view.camera as Camera).layers
     const work = (o: Object3D) =>
       trianglesOf(o) * ((o as { isSkinnedMesh?: boolean }).isSkinnedMesh ? BONES : 1)
     const things = this.stage.things(camera.view.scene).filter(o => o.layers.mask & mask && !isBare(o))
     const hits: Intersection[] = []
-    let left = most
+    let left = MOST_TRIANGLES
     for (const [o, w] of things.map(o => [o, work(o)] as const).sort((a, b) => a[1] - b[1])) {
       if ((left -= w) < 0) break
       this.ask(o, caster, hits)
     }
-    return hits
+    return this.sorted(hits, caster.ray.direction)
   }
 
-  /** The things among it, the nearest first. What only glows is told apart. */
-  private line(camera: FreeCamera, caster: Raycaster): Hit[] {
-    return this.sorted(this.meets(camera, caster), caster.ray.direction)
-  }
-
-  private caster(camera: FreeCamera, { from, way }: ReturnType<FreeCamera['ray']>): Raycaster {
+  private caster(camera: FreeCamera, x: number, y: number): Raycaster {
+    const { from, way } = camera.ray(x, y)
     const caster = new Raycaster(from, way, 0, Infinity)
     caster.camera = camera.view.camera as never
     ;(caster.params as { Points: { threshold: number } }).Points.threshold = 0.05
@@ -134,7 +125,9 @@ export class Picker {
 
   private sorted(hits: Intersection[], way: Vector3): Hit[] {
     const out: Hit[] = []
-    for (const h of shown(hits)) {
+    for (const h of hits.filter(h => h.distance >= 0).sort((a, b) => a.distance - b.distance)) {
+      const m = materialsOf(h.object)[h.face?.materialIndex ?? 0] ?? materialsOf(h.object)[0]
+      if (isAway(m) || isSky(m)) continue
       const instance = h.instanceId ?? h.batchId
       if (out.some(o => o.object === h.object && o.instance === instance)) continue
       const facing = h.face
@@ -150,7 +143,7 @@ export class Picker {
         facing,
         instance,
         of,
-        glow: isGlow(materialAt(h)),
+        glow: isGlow(m),
         by: 'ray',
       })
     }
@@ -198,7 +191,8 @@ export class Picker {
       if (Math.max(...noise) * 3 < LEAST) break
     }
     // Light that is gathered over many frames goes on changing for long. So each is told from the middle between those
-    // right before and after. The one after still has most of what was different, if a frame keeps most of the last.
+    // right before and after. The one after still has most of what was different, if a frame keeps most of the last. What
+    // only lies between the two is on its way back from the question before.
     const by = (draw: () => Look) => {
       const [before, now] = [last, draw()]
       last = this.look(places)
@@ -299,25 +293,6 @@ export class Picker {
     return depths && shares.map(([x, y], i) => camera.behind(x, y, depths[i]!))
   }
 
-  /** How far from a point the camera can be without a wall right before it. It stays on the point's side of the walls, but
-   *  not in a niche. What hides the point only from right here, such as a post, is no wall. */
-  room(camera: FreeCamera, to: Vector3): number {
-    const far = camera.at.distanceTo(to)
-    const aside = camera.axis(1, 1, 0).multiplyScalar(far * WIDE)
-    const walls = (off: number) => {
-      const from = camera.at.clone().addScaledVector(aside, off)
-      const caster = this.caster(camera, { from, way: to.clone().sub(from).normalize() })
-      // The point itself is on a surface.
-      return shown(this.meets(camera, caster, WALLS))
-        .filter(h => h.distance < far * 0.98 && !isGlow(materialAt(h)))
-        .map(h => h.distance)
-    }
-    const ends = [0, ...walls(0), far]
-    const from = ends.findLastIndex((end, i) => ends[i + 1]! - end > far * NICHE)
-    if (from < 1 || [1, -1].some(off => !walls(off).length)) return far
-    return (far - ends[from]!) * 0.98
-  }
-
   /** How far away the surface at a place is, if the graphics card can tell. The sky is nowhere. */
   private far(camera: FreeCamera, place: Place): number | undefined {
     const points = this.points(camera, [place])
@@ -358,7 +333,7 @@ export class Picker {
     y: number,
     rough = false,
   ): { object?: Object3D; point?: Vector3; facing?: Vector3; hits: Hit[] } {
-    const hits = this.line(camera, this.caster(camera, camera.ray(...this.share(camera, [x, y]))))
+    const hits = this.line(camera, ...this.share(camera, [x, y]))
     const guess = hits.find(h => !h.glow)
     if (guess && this.agrees(camera, [x, y], guess)) {
       const { object, point, facing } = guess
@@ -488,7 +463,7 @@ export class Picker {
   /** One thing's own shape on the line, for which of many it is. */
   private alone(camera: FreeCamera, object: Object3D, x: number, y: number): Hit[] {
     if (isBare(object)) return []
-    const caster = this.caster(camera, camera.ray(...this.share(camera, [x, y])))
+    const caster = this.caster(camera, ...this.share(camera, [x, y]))
     const hits: Intersection[] = []
     this.ask(object, caster, hits)
     return this.sorted(hits, caster.ray.direction)
@@ -565,22 +540,11 @@ function halve(left: Object3D[], change: (objects: Object3D[]) => number, least:
   return left[0]
 }
 
-function materialAt({ object, face }: Intersection) {
-  const all = materialsOf(object)
-  return all[face?.materialIndex ?? 0] ?? all[0]
-}
-
-/** What a picture can show of it, the nearest first. */
-function shown(hits: Intersection[]): Intersection[] {
-  return hits
-    .filter(h => h.distance >= 0 && !isAway(materialAt(h)) && !isSky(materialAt(h)))
-    .sort((a, b) => a.distance - b.distance)
-}
-
-/** How far a picture is from another one, or from the middle of two. */
+/** How far a picture is from another one, or from the middle of two where it is not between them. */
 function unlike(a: Uint8ClampedArray, b: Uint8ClampedArray, c = b): number {
   let sum = 0
-  for (let i = 0; i < a.length; i++) if (i % 4 !== 3) sum += Math.abs(a[i]! - (b[i]! + c[i]!) / 2)
+  for (let i = 0; i < a.length; i++)
+    if (i % 4 !== 3 && (a[i]! - b[i]!) * (a[i]! - c[i]!) >= 0) sum += Math.abs(a[i]! - (b[i]! + c[i]!) / 2)
   return sum / (a.length * 0.75)
 }
 

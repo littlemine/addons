@@ -212,7 +212,7 @@ export function instructions(programs: Program[], work: string): string {
 # Programs
 You may run these from the shell, one plain command at a time:
 ${list.join('\n')}
-Use one when the creator wants a model made or changed in a way that code can't do well. Work on files in ${work}, and let only what the game needs be written into the project, beside its other models. The shape of a thing that the game builds in code is there as a GLB file when the creator has clicked it, without what its shaders do. When such a thing becomes a model file, load it where the game made the thing, and keep its place, size, name, animation and what the player bumps into.`
+Use one when the creator wants a model made or changed in a way that code can't do well. The creator is waiting: nothing that you run should take longer than a minute, unless it makes the model that they want. Work on files in ${work}, and let only what the game needs be written into the project, beside its other models. The shape of a thing that the game builds in code is there as a GLB file when the creator has clicked it, without what its shaders do. When such a thing becomes a model file, load it where the game made the thing, and keep its place, size, name, animation and what the player bumps into.`
 }
 
 /** For an agent that has not heard of a wish that goes on now. */

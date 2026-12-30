@@ -491,6 +491,8 @@ export class Desk {
     let news = this.news.length
     /** It has seen what came of its change. */
     let looked = false
+    /** What an earlier round of this wish has left wrong stays its own. */
+    const mine = wish.changes.length ? (wish.open ?? []).map(plain) : []
     /** What the game says without any change for this wish. */
     let old: string[] = []
     let say = ''
@@ -550,7 +552,7 @@ export class Desk {
       wish.open = wrong.length ? wrong : undefined
       // What an earlier round has changed is nothing that they do not know.
       const changed = wish.changes.length > 0 && history.since(wish.id)
-      if (load && !changed) old = wrong.map(plain)
+      if (load && !changed) old = wrong.map(plain).filter(e => !mine.includes(e))
       const bad = (changed || !load) && wrong.some(e => !old.includes(plain(e)))
       const both = picture && this.before ? [this.before, picture] : []
       // An error may go back to it once more than a look, so that its last change is none that nobody has tried.
