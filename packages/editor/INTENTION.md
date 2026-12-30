@@ -16,8 +16,8 @@ Change a test below only together with its rule.
 | **One wish is one edit.** It may take many rounds: the agent asks, the creator flies somewhere and points, the agent goes on, the creator wants it a little different. It is one step to undo. A round that comes to nothing costs nothing that was finished before, and a question outlives the end of the editor. | `desk`, `browser` |
 | **The game's own files are the result.** There is no list of patches and no export step. After a wish the project is as if the agent had always written it so. | `desk`, `host` |
 | **The creator's work is theirs.** Undo gives back exactly what a wish changed. It never writes over what somebody has changed since. | `host`, `desk` |
-| **Back to the same moment.** The changed game is loaded again and plays by itself to where the creator paused. If the camera comes out somewhere else, or something that was clicked is gone, the editor says so. | `time`, `browser` |
-| **A broken game goes back to the agent.** New errors, type errors, a last look at the picture, also from places that it names, and what it wants to try in play belong to the same wish. | `desk` |
+| **Back to the same moment.** The changed game is loaded again and plays by itself to where the creator paused. If the camera comes out somewhere else, or a button that was pressed is gone, the editor says so. | `time`, `browser` |
+| **A broken game goes back to the agent.** New errors, type errors, a look at the picture, also from places that it names, and what it wants to try in play belong to the same wish. | `desk` |
 | **Trying it leaves the creator where they were.** What the editor plays for the agent never becomes part of the creator's recording or of what the game saves in the browser. | `time`, `browser` |
 | **The game does not choose who works on it.** The agent and the programs that it may run come from the creator's own setup. | `host` |
 

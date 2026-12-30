@@ -202,6 +202,8 @@ export interface Wish {
   /** Each time that it was finished and went on, with what was still wrong and the words that it went on with. Until
    *  nothing is wrong, a step back leads to the last of them. */
   finished?: { open?: string[]; words: string }[]
+  /** What went wrong already when the agent looked at the game before a change. */
+  old?: string[]
   /** What the agent had changed by this time could not be written down yet. */
   unkept?: number
 }

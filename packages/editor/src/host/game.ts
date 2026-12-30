@@ -86,8 +86,10 @@ export function commandOf(root: string, wanted?: string): string[] | undefined {
   const { dependencies, devDependencies } = JSON.parse(readFileSync(manifest, 'utf8'))
   // In a workspace they lie further up.
   let at = root
-  while (!existsSync(join(at, 'node_modules')) && dirname(at) !== at) at = dirname(at)
-  if ((dependencies || devDependencies) && !existsSync(join(at, 'node_modules')))
+  // Yarn may keep a list of them instead.
+  const installed = () => ['node_modules', '.pnp.cjs'].some(name => existsSync(join(at, name)))
+  while (!installed() && dirname(at) !== at) at = dirname(at)
+  if ((dependencies || devDependencies) && !installed())
     throw Error(`The packages of this game are not installed. Run "${by} install" in ${root} first.`)
   return [by, 'run', name]
 }
@@ -138,8 +140,8 @@ function serve(
     const said: string[] = []
     const named = new Set<string>()
     let settled = false
-    /** One of them was a whole address, not only a port. */
-    let whole = false
+    /** The first that was a whole address, not only a port. */
+    let whole: string | undefined
     const settle = (address: string) => {
       if (settled) return
       settled = true
@@ -162,7 +164,7 @@ function serve(
           if (bare) await sleep(BARE)
           if (bare && whole) await sleep(BARE)
           // Some tools have a page as well. They name it after the game's, and it may be there sooner.
-          else if (!bare && address !== [...named][0]) await sleep(1000)
+          else if (!bare && address !== whole) await sleep(1000)
           settle(address)
         }
         await sleep(300)
@@ -184,11 +186,11 @@ function serve(
       // One that somebody else has there is not the game.
       const line = text.replace(/\S+ is (already )?in use\b/gi, '')
       const port = /\balready\b|https?:/i.test(line) ? undefined : line.match(PORT)?.[1]
-      whole ||= !port && line.search(PLACE) >= 0
       for (const [place] of (port ? `http://localhost:${port}` : line).matchAll(PLACE)) {
         const found = place.replace(/[.:!?]+$/, '').replace(/\/\/(0\.0\.0\.0|\[::\])/, '//127.0.0.1')
         if (settled || named.has(found)) continue
         named.add(found)
+        if (!port) whole ??= found
         void ask(found, !!port)
         if (named.size === 1) setTimeout(remind, PATIENCE).unref()
       }

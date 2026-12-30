@@ -570,6 +570,47 @@ test('a file that an edit has brought along is waited for a few steps later', as
   )
 })
 
+test('what came after a timer that an edit has taken out is there before the next click', async () => {
+  const done = []
+  const click = { type: 'click', on: 'button' }
+  await replay(
+    {
+      steps: [
+        [3, 0, []],
+        [1, 100, [], 80, 100],
+        [2, 200, [], click],
+      ],
+      signs: [],
+      files: [[2, 'rules.json']],
+    },
+    {
+      ready: step => step[0] !== 1,
+      repeat: () => done.push('click'),
+      hand: step => void (step === 2 && !done.includes('rules') && done.push('rules')),
+    },
+  )
+  assert.deepEqual(done, ['rules', 'click'])
+})
+
+test('a model that an edit has brought along just before the pause is waited for at the end', async () => {
+  let clock = 0
+  let there = false
+  await replay(
+    {
+      steps: [
+        [3, 0, []],
+        [0, 16, []],
+      ],
+      signs: [],
+    },
+    {
+      now: () => (clock += 5),
+      coming: () => ((there = clock > 900) ? [] : [{ url: 'boat.glb', came: 0, ways: [{ since: 1 }] }]),
+    },
+  )
+  assert.ok(there)
+})
+
 test('files keep their order as long as one after the other comes, however slowly', async () => {
   let clock = 0
   let given

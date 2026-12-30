@@ -547,8 +547,8 @@ test('a server that names only its port is found, and none that somebody else ha
     const { root } = folder(t, {
       'package.json': '{"scripts":{"dev":"node serve.js"}}',
       'serve.js': `
-        const serve = text => new Promise(done => {
-          const server = require('node:http').createServer((q, r) => r.writeHead(200, { 'content-type': 'text/html' }).end(text))
+        const serve = (text, up = () => true) => new Promise(done => {
+          const server = require('node:http').createServer((q, r) => r.writeHead(up() ? 200 : 503, { 'content-type': 'text/html' }).end(text))
           server.listen(0, '127.0.0.1', () => done(server.address().port))
         })
         void (async () => { ${lines.join('\n')} })()`,
@@ -561,19 +561,25 @@ test('a server that names only its port is found, and none that somebody else ha
     }
   }
   const only = "console.log('Server listening on port ' + (await serve('the game')))"
-  const [alone, beside, moved] = await Promise.all([
+  const [alone, beside, slow, moved] = await Promise.all([
     opened(`console.log('Something is already running on port ${taken}.')`, only),
     // A game for several players, whose server gives out what was built last week.
     opened(
       "console.log('Server running on port ' + (await serve('an old build')))",
       "setTimeout(async () => console.log('Local: http://localhost:' + (await serve('the game')) + '/'), 1500)",
     ),
+    // The same with a server that needs a while for its first page.
+    opened(
+      "console.log('Server running on port ' + (await serve('an old build')))",
+      'let up = false; setTimeout(() => (up = true), 5200)',
+      "setTimeout(async () => console.log('Local: http://localhost:' + (await serve('the game', () => up)) + '/'), 500)",
+    ),
     opened(
       `console.log('http://0.0.0.0:${taken} is already in use. Trying another port.')`,
       "console.log('Serving at http://127.0.0.1:' + (await serve('the game')))",
     ),
   ])
-  assert.deepEqual([alone, beside, moved], ['the game', 'the game', 'the game'])
+  assert.deepEqual([alone, beside, slow, moved], Array(4).fill('the game'))
 })
 
 test('the game’s own server ends with the editor, whatever ends that', { timeout: 20_000 }, async t => {
@@ -659,6 +665,13 @@ test('the packages of a workspace lie further up', t => {
   assert.throws(() => commandOf(join(root, 'games/car')), /not installed/)
   put('node_modules/three/package.json', '{}')
   assert.deepEqual(commandOf(join(root, 'games/car')), ['npm', 'run', 'dev'])
+  // Yarn can do without that folder.
+  const yarn = folder(t, {
+    'package.json': '{"scripts":{"dev":"vite"},"dependencies":{"three":"*"}}',
+    'yarn.lock': '',
+    '.pnp.cjs': '',
+  })
+  assert.deepEqual(commandOf(yarn.root), ['yarn', 'run', 'dev'])
 })
 
 test('the agent has the model that the creator has chosen for it', t => {

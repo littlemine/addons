@@ -1170,6 +1170,24 @@ test('a crash that a wish has left is its own, also after a look at it', async t
   assert.match(heard[4], /went wrong after your change:\nplayer\.jump/)
 })
 
+test('what went wrong before its first change is not a wish’s own when that goes on', async t => {
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  const look = () => ({ ...done('Let me see.'), views })
+  const { heard, say, until } = setup(
+    t,
+    [
+      ...[look, change('let size = 2\n', done('Bigger.')), () => done('Bigger.')],
+      ...[look, change('let size = 3\n', done('Bigger still.')), () => done('Bigger still.')],
+    ],
+    () => ({ errors: ['no bark.png'], off: 0, picture: picture('now') }),
+  )
+  await say('Bigger.', { pack })
+  await until('done')
+  await say('A bit more.', { on: true, pack })
+  await until('done')
+  for (const text of heard) assert.doesNotMatch(text, /went wrong after your change/)
+})
+
 test('the limit of a day that changed nothing says nothing about the game', async t => {
   const first = setup(t, [
     () => {

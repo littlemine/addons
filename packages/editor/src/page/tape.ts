@@ -153,6 +153,11 @@ export async function playBack(
   const loads = hopes()
   /** One that is not on the tape may never come. That says nothing about the others. */
   const news = hopes()
+  const isNew = (step: number) => {
+    for (const { ways } of game.coming())
+      if (ways[0] && !ways[0].due && step - ways[0].since > NEW) return true
+    return false
+  }
   /** What had come before a step of the tape and is on its way again is waited for. */
   const arrive = async (step: number) => {
     await game.hand(step)
@@ -167,11 +172,7 @@ export async function playBack(
       return true
     }, PATIENCE)
     if (!came) await game.hand(step, true)
-    await news(() => {
-      for (const { ways } of game.coming())
-        if (ways[0] && !ways[0].due && step - ways[0].since > NEW) return false
-      return true
-    }, PATIENCE / 2)
+    await news(() => !isNew(step), PATIENCE / 2)
   }
   /** Those that were set for so long. One that rings a single time may have been set by chance, as many others are. */
   const once = hopes()
@@ -206,27 +207,28 @@ export async function playBack(
     const then = Math.min(time - did, LONGEST)
     if (step[0] !== 2 || MEANT.test(step[3].type)) did = time
     const ready = () => game.ready(step)
+    let there = true
     if (step[0] === 0) {
       // What took long then may take as long again.
       if (!ready() && !(await until(ready, PATIENCE + 2 * then, then))) return { through: i, missed }
     } else if (step[0] === 1) {
-      const came = await timers.get(step[3])!(ready)
+      there = await timers.get(step[3])!(ready)
       rings.get(step[3])!.shift()
-      if (!came) continue
-    } else if (!ready()) {
-      if (step[0] !== 2 || !MEANT.test(step[3].type)) continue
+    } else if (step[0] === 2 && !ready()) {
+      const meant = MEANT.test(step[3].type)
       const { on } = step[3]
-      if (gone.has(on) || !(await hope(ready, SHORT))) {
+      there = meant && !gone.has(on) && (await hope(ready, SHORT))
+      if (meant && !there) {
         gone.add(on)
         missed++
-        continue
       }
     }
     const drawn = i >= steps.length - DRAWN
     if (drawn) game.draw(true)
-    game.repeat(step)
+    if (there) game.repeat(step)
     if (drawn && step[0] === 0) await game.frame()
-    else await game.turn()
+    else if (there) await game.turn()
+    // What came after a step that is left out comes all the same.
     await arrive(i + 1)
     await looks(() => game.left() <= 0)
     if (game.now() - told > 100) {
@@ -236,5 +238,7 @@ export async function playBack(
   }
   time = end?.time ?? time
   await strays()
+  // What is to be seen is the change, and a new model may be all of it.
+  await news(() => !isNew(Infinity), PATIENCE / 2)
   return { through: steps.length, missed }
 }
