@@ -1195,6 +1195,31 @@ test('what went wrong before its first change is not a wish’s own when that go
   assert.equal(read(), 'let size = 1\n')
 })
 
+test('a new error is seen among many old ones', async t => {
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  const wrong = [1, 2, 3, 4, 5, 6].map(n => `no bark${'!'.repeat(n)}`)
+  const { desk, say, until, read } = setup(
+    t,
+    [
+      () => ({ ...done('Let me see.'), views }),
+      change('let size = 2\n', done('Bigger.')),
+      () => done('Bigger.'),
+      ...Array.from({ length: 9 }, () => change('let size = 3\n', done('I can’t mend it.'))),
+    ],
+    load => ({
+      errors: load > 2 ? [...wrong, 'jump is not defined'] : wrong,
+      off: 0,
+      picture: picture('now'),
+    }),
+  )
+  await say('Bigger.', { pack })
+  await until('done')
+  await say('A bit more.', { on: true, pack })
+  await until('done')
+  await desk.act({ do: 'undo', id: 1 })
+  assert.equal(read(), 'let size = 2\n', 'only the round that has broken something is taken back')
+})
+
 /** A type check that takes each line BAD for an error. */
 function typed(root) {
   const bin = join(root, 'node_modules/typescript/bin')

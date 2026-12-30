@@ -117,7 +117,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
   // ---- What the page keeps between visits ----
   const stores = new Stores(tape?.store ?? given)
   // What it plays for the agent leaves nothing there, from the first step of the tape on.
-  if (given || play) deafen()
+  if (given || (tape && play)) deafen()
   const store = stores.kept()
 
   // ---- three.js ----

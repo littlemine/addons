@@ -270,11 +270,14 @@ export class Desk {
   }
 
   /** The errors that the game did not always have. Those that an earlier wish has left belong to that one. `id`: of the
-   *  wish that they came with. */
+   *  wish that they came with. What was not there before that one comes first. */
   private strange(errors: string[], id = Infinity) {
     const earlier = this.state.wishes.filter(w => w.id < id && !w.undone).flatMap(w => w.open ?? [])
     const old = new Set([...this.known, ...earlier.map(plain)])
-    return [...new Set(errors.map(e => String(e).slice(0, 600)))].filter(e => !old.has(plain(e))).slice(0, 6)
+    const all = [...new Set(errors.map(e => String(e).slice(0, 600)))].filter(e => !old.has(plain(e)))
+    const { old: before = [] } = this.state.wishes.find(w => w.id === id) ?? {}
+    const isNew = (e: string) => !before.includes(plain(e))
+    return all.sort((a, b) => Number(isNew(b)) - Number(isNew(a))).slice(0, 6)
   }
   /** Whether all that is still wrong with it was wrong before. */
   private fine({ id, open = [], old = [] }: Wish) {

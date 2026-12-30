@@ -331,6 +331,16 @@ async function run(browser, build, port, dense) {
     await page.waitForFunction(() => !document.body.classList.contains('returning'))
     alike({ ...(await game()), longest: 0 }, { ...there, longest: 0 }, 'a stopped trial leaves nothing')
     assert.deepEqual(filesOf(root), before)
+
+    // Without a tape, as after a very long game, nothing can be tried. What is saved then is the creator's.
+    const saved = Number(await starts())
+    editor.desk.play = [{ keys: ['KeyD'], seconds: 1 }]
+    const last = frame()
+    await page.click('text=Restart')
+    while (!frame() || frame() === last) await wait(50)
+    await frame().click('text=Start')
+    await frame().waitForFunction(() => window.game?.().menu.starts === 1)
+    assert.equal(Number(await starts()), saved + 1, 'a start of the creator counts')
     assert.deepEqual(errors, [])
   } catch (e) {
     await page.screenshot({ path: join(tmpdir(), `editor-${build}.png`) })

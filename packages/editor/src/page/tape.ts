@@ -73,8 +73,8 @@ function restsOf(steps: Step[], rests: number[]): Set<number> {
     if (n - 1 !== rests[i - 1]) from = n
     const woke = steps[n]
     const byClock = () => {
-      const long = woke![1] - (steps[from - 1]?.[1] ?? 0)
-      return woke![0] === 1 && rests[i + 1] !== n + 1 && woke![3] > long - FRAME
+      const began = steps[from - 1]?.[1] ?? 0
+      return woke![0] === 1 && rests[i + 1] !== n + 1 && woke![3] > woke![4] - began - FRAME
     }
     if (!woke || (woke[0] === 2 && MEANT.test(woke[3].type)) || byClock())
       for (; from <= n; from++) out.add(from)
