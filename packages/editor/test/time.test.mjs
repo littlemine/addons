@@ -1007,6 +1007,8 @@ test('a game that had to wait for something and does not any more is not ahead o
     return frames
   }
   assert.equal(await count(0), 60)
+  // One that was set long before only happens to ring then.
+  assert.equal(await count(600), 60)
   // The next round begins by itself after a while. If the one before it is longer now, it goes on until then.
   for (const at of [1100, 1140]) {
     const longer = await count(516, at)

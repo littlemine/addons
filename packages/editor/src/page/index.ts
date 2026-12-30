@@ -469,7 +469,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     const end = { time: time.now(), game: placeOf(stage.main()?.camera), ...own }
     // As long as nobody plays on, the way here is the one that was given. This game may have left out some of it that
     // the next one has again.
-    if (tape && time.steps.length === came) return { ...tape, end: { ...end, ...tape.end, ...own } }
+    if (tape && time.steps.length === came) return { ...tape, end: { ...(tape.end ?? end), ...own } }
     return {
       page,
       seed,

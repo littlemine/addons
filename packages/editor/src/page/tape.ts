@@ -68,15 +68,17 @@ const DRAWN = 40
  *  rests it waited for something to be ready. A game that does not need that any more must not be ahead of the hands. */
 function restsOf(steps: Step[], rests: number[]): Set<number> {
   const out = new Set<number>()
-  let from = 0
+  let [began, from] = [0, 0]
   for (const [i, n] of rests.entries()) {
-    if (n - 1 !== rests[i - 1]) from = n
+    if (n - 1 !== rests[i - 1]) began = from = n
     const woke = steps[n]
-    const byClock = () => {
-      const began = steps[from - 1]?.[1] ?? 0
-      return woke![0] === 1 && rests[i + 1] !== n + 1 && woke![3] > woke![4] - began - FRAME
-    }
-    if (!woke || (woke[0] === 2 && MEANT.test(woke[3].type)) || byClock())
+    // One that was set when the rest began, or by the last hand. Others only happen to ring then.
+    const set = woke?.[0] === 1 && rests[i + 1] !== n + 1 ? woke[4] - woke[3] : Number.NaN
+    const byClock = [began, from].some(s => {
+      const after = set - (steps[s - 1]?.[1] ?? 0)
+      return after > -1 && after < SOON
+    })
+    if (!woke || byClock || (woke[0] === 2 && MEANT.test(woke[3].type)))
       for (; from <= n; from++) out.add(from)
   }
   return out
