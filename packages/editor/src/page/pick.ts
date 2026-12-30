@@ -54,6 +54,8 @@ const MOST_TRIANGLES = 1_500_000
 const BONES = 30
 /** Some pictures take so many repeats to come to rest. */
 const REST = 40
+/** Less than this, of 255, is no difference. */
+const LEAST = 1.5
 /** So many corners of a shape stand for all of them. */
 const SAMPLES = 600
 
@@ -177,23 +179,30 @@ export class Picker {
     return out
   }
 
-  /** How the picture is there once it has come to rest, and how much it differs by itself, as pictures with noise do. */
-  private base(places: Place[]): { look: Look; noise: number[] } {
-    let look = this.look(places)
+  /** How much the picture differs at some places while something is drawn in another way, and how much is no difference
+   *  yet, as pictures with noise differ by themselves. */
+  private judge(places: Place[]): [by: (draw: () => Look) => number[], least: number[]] {
+    let last = this.look(places)
     let noise: number[] = []
     for (let i = 0; i < REST; i++) {
       const next = this.look(places)
-      noise = look.map((l, k) => unlike(l, next[k]!))
-      look = next
-      if (Math.max(...noise) < 0.05) break
+      noise = last.map((l, k) => unlike(l, next[k]!))
+      last = next
+      if (Math.max(...noise) * 3 < LEAST) break
     }
-    return { look, noise: noise.map(n => Math.max(1.5, n * 3)) }
+    // Light that is gathered over many frames goes on changing for long. So each is told from those right before and after.
+    const by = (draw: () => Look) => {
+      const [before, now] = [last, draw()]
+      last = this.look(places)
+      return now.map((l, k) => Math.min(unlike(before[k]!, l), unlike(last[k]!, l)))
+    }
+    return [by, noise.map(n => Math.max(LEAST, n * 3))]
   }
 
-  /** How much the picture at a place changes without some things, and how much is no change yet. */
-  private judge(place: Place): [without: (objects: Object3D[]) => number, least: number] {
-    const { look, noise } = this.base([place])
-    return [o => this.without(o, () => unlike(look[0]!, this.look([place])[0]!)), noise[0]!]
+  /** The same for one place while some things are away. */
+  private missing(place: Place): [change: (objects: Object3D[]) => number, least: number] {
+    const [by, [least]] = this.judge([place])
+    return [o => by(() => this.without(o, () => this.look([place])))[0]!, least!]
   }
 
   /** Where a thing's surface is at the first of some places. The others are pairs, one to each side. Of those, the one
@@ -220,23 +229,21 @@ export class Picker {
     const { near, far: end } = camera.view.camera as PerspectiveCamera
     // Between two planes in one place there is no picture.
     const far = near + (end - near) * 0.9999
-    const { look, noise } = this.base(places)
-    const gone = (d: number, i: number, l = this.cut(camera, places, d)) =>
-      unlike(look[i]!, l[i]!) > noise[i]!
+    const [by, least] = this.judge(places)
+    const gone = (d: number) => by(() => this.cut(camera, places, d)).map((n, i) => n > least[i]!)
     const even = camera.flat || !(near > 0)
     const stop = (k: number) =>
       even ? near + ((far - near) * k) / STOPS : near * (Math.min(far, near * 1e6) / near) ** (k / STOPS)
     const first = places.map(() => -1)
     for (let k = 0; k < STOPS && first.includes(-1); k++) {
-      const l = this.cut(camera, places, stop(k + 1))
-      for (const i of places.keys()) if (first[i]! < 0 && gone(0, i, l)) first[i] = k
+      for (const [i, is] of gone(stop(k + 1)).entries()) if (first[i]! < 0 && is) first[i] = k
     }
     const find = (i: number) => {
       if (first[i]! < 0) return
       let [from, to] = [stop(first[i]!), stop(first[i]! + 1)]
       for (let k = even ? -4 : 0; k < steps; k++) {
         const middle = (from + to) / 2
-        if (gone(middle, i)) to = middle
+        if (gone(middle)[i]) to = middle
         else from = middle
       }
       return camera.reach(...this.share(camera, places[i]!), (from + to) / 2)
@@ -299,14 +306,14 @@ export class Picker {
       if (Math.abs(this.without([object], far)! - there) <= Math.abs(there) * 1e-5) return false
       const thin = this.met(camera, place, this.stage.things(camera.view.scene)).filter(isThin)
       if (!thin.length) return true
-      const [change, least] = this.judge(place)
+      const [change, least] = this.missing(place)
       return change(thin) <= Math.max(least, change([object]))
     }
-    const { look, noise } = this.base([place])
-    const change = (now: Look) => unlike(look[0]!, now[0]!) > noise[0]!
-    if (change(this.cut(camera, [place], d - some)) || !change(this.cut(camera, [place], d + some)))
-      return false
-    return change(this.without([object], () => this.look([place])))
+    const [by, [least]] = this.judge([place])
+    const change = (draw: () => Look) => by(draw)[0]! > least!
+    if (change(() => this.cut(camera, [place], d - some))) return false
+    if (!change(() => this.cut(camera, [place], d + some))) return false
+    return change(() => this.without([object], () => this.look([place])))
   }
 
   private share(camera: FreeCamera, [x, y]: Place): Place {
@@ -380,7 +387,7 @@ export class Picker {
       )
     const things = [...new Set(over.map(v => v.scene))].flatMap(s => this.stage.things(s))
     if (!things.length) return
-    const [change, least] = this.judge(place)
+    const [change, least] = this.missing(place)
     return halve(things, change, Math.max(least, change(this.stage.things(scene))))
   }
 
@@ -401,7 +408,7 @@ export class Picker {
     // What is thin counts where it matters more than what is behind it.
     const thin = met.filter(isThin)
     if (solid && !thin.length) return solid
-    const [change, least] = this.judge(place)
+    const [change, least] = this.missing(place)
     return solid ? (halve(thin, change, Math.max(least, change([solid]))) ?? solid) : find(change, least)
   }
 
