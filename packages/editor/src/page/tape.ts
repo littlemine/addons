@@ -14,8 +14,9 @@ export interface Player {
   /** How many objects the game has put into scenes, how many random numbers it has drawn, and in how many places it
    *  listens for a hand. */
   signs(): [objects: number, chances: number, ears: number]
-  /** What the game's loaders have asked for and not got yet, and how often each has come. */
-  coming(): Iterable<{ url: string; came: number }>
+  /** What the game's loaders have asked for and not got yet, and how often each has come. `ways`: which one on the tape
+   *  the next one is, if any, and before which step it was asked for. */
+  coming(): Iterable<{ url: string; came: number; ways: { due?: unknown; since: number }[] }>
   /** Hands the game the files that had come before that step, or else the next one. They come in the same order. `all`:
    *  even if one of them is missing. */
   hand(step?: number, all?: boolean): void | Promise<void>
@@ -48,6 +49,8 @@ const LONGEST = 30_000
 const MOST = 10
 /** A file that waits for its step is handed over if the game stands still for so long without it. */
 const STUCK = 500
+/** A file that is not on the tape is waited for after so many steps. A small one hardly takes longer in play. */
+const NEW = 6
 /** A timer that is due rings by itself if the tape has none like it that was due within so many milliseconds. It is less
  *  for one that rings often, as its next turn is not this one. */
 const SOON = 50
@@ -148,19 +151,27 @@ export async function playBack(
   const had = new Map<string, number>()
   let read = 0
   const loads = hopes()
+  /** One that is not on the tape may never come. That says nothing about the others. */
+  const news = hopes()
   /** What had come before a step of the tape and is on its way again is waited for. */
   const arrive = async (step: number) => {
     await game.hand(step)
     for (; files[read] && files[read]![0] <= step; read++)
       had.set(files[read]![1], (had.get(files[read]![1]) ?? 0) + 1)
-    const from = game.now()
+    let [from, life] = [game.now(), game.life()]
     const came = await loads(() => {
+      if (game.life() !== life) [from, life] = [game.now(), game.life()]
       // An edit may have turned the order around: what waits for its turn is then what the one before it needs.
       if (game.now() - from > STUCK) void game.hand(step, true)
       for (const { url, came } of game.coming()) if (came < (had.get(url) ?? 0)) return false
       return true
     }, PATIENCE)
     if (!came) await game.hand(step, true)
+    await news(() => {
+      for (const { ways } of game.coming())
+        if (ways[0] && !ways[0].due && step - ways[0].since > NEW) return false
+      return true
+    }, PATIENCE / 2)
   }
   /** Those that were set for so long. One that rings a single time may have been set by chance, as many others are. */
   const once = hopes()

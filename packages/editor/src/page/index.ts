@@ -629,7 +629,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       hand: (step, all) => made.hand(step, all),
       left: () => time.left,
       stray: (by, soon, ahead) => time.stray(by, soon, ahead),
-      life: () => life + document.readyState.length,
+      life: () => life + document.readyState.length + made.held,
       draw: on => (stage.skip = !on),
       progress: part => tell({ is: 'returning', part }),
       turn,

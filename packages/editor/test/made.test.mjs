@@ -155,6 +155,33 @@ test('a file that is loaded again later is not held for that time', async () => 
   assert.deepEqual(got, ['picture of a'])
 })
 
+test('a file that is asked for much sooner than on the tape comes when it comes, and again at its step', async () => {
+  const made = new Made(() => 0)
+  const { loader, come } = pictures(made)
+  made.due = tapeOf([5, 'a', 1], [400, 'boss', 390])
+  const got = []
+  loader.load('boss', () => got.push('sooner'))
+  await come('boss')
+  assert.deepEqual(got, ['sooner'])
+  await made.hand(385)
+  loader.load('boss', () => got.push('then'))
+  await come('boss')
+  assert.deepEqual(got, ['sooner'], 'a few steps sooner is by chance')
+  await made.hand(400)
+  assert.deepEqual(got, ['sooner', 'then'])
+})
+
+test('a file may hold anything under the name of a model’s scenes', async () => {
+  class Story extends Loader {
+    load(_, done) {
+      done({ scenes: { harbour: 1 } })
+    }
+  }
+  const story = new Story(new LoadingManager())
+  new Made(() => 0).loader(story)
+  assert.deepEqual(await story.loadAsync('story.json'), { scenes: { harbour: 1 } })
+})
+
 test('files come in the order of the tape, and what fails has its place, too', async () => {
   const made = new Made(() => 0)
   const { loader, come } = pictures(made)

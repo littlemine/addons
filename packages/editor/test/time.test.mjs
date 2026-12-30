@@ -525,7 +525,7 @@ test('an interval that an edit has made slower rings less often, whatever it did
 test('a file that the game gets is there at the same step again', async () => {
   let clock = 0
   const seen = []
-  const load = { url: 'boss.glb', came: 1 }
+  const load = { url: 'boss.glb', came: 1, ways: [] }
   const frames = [100, 200, 300, 400].map(at => [0, at, []])
   await replay(
     {
@@ -544,11 +544,52 @@ test('a file that the game gets is there at the same step again', async () => {
       now: () => (clock += 5),
       // The edit has brought more objects than the file does.
       signs: () => [30, 0, 0],
-      coming: () => (clock > 4000 ? [] : [load, { url: 'new.glb', came: 0 }]),
+      coming: () => (clock > 4000 ? [] : [load, { url: 'new.glb', came: 0, ways: [{ since: 1 }] }]),
       repeat: () => seen.push(clock > 4000),
     },
   )
   assert.deepEqual(seen, [false, false, true, true])
+})
+
+test('a file that an edit has brought along is waited for a few steps later', async () => {
+  let clock = 0
+  const seen = []
+  const load = { url: 'boat.glb', came: 0, ways: [{ since: 1 }] }
+  const frames = Array.from({ length: 12 }, (_, i) => [0, 16 * (i + 1), []])
+  await replay(
+    { steps: [[3, 0, []], ...frames], signs: [] },
+    {
+      now: () => (clock += 5),
+      coming: () => (clock > 1500 ? [] : [load]),
+      repeat: () => seen.push(clock > 1500),
+    },
+  )
+  assert.deepEqual(
+    seen,
+    frames.map((_, i) => i > 6),
+  )
+})
+
+test('files keep their order as long as one after the other comes, however slowly', async () => {
+  let clock = 0
+  let given
+  await replay(
+    {
+      steps: [
+        [3, 0, []],
+        [0, 16, []],
+      ],
+      signs: [],
+      files: [[1, 'a.glb']],
+    },
+    {
+      now: () => (clock += 5),
+      life: () => Math.floor(Math.min(clock, 2000) / 400),
+      coming: () => (clock > 4000 ? [] : [{ url: 'a.glb', came: 0, ways: [] }]),
+      hand: (_, all) => void (all && (given ??= clock)),
+    },
+  )
+  assert.ok(given > 2500 && given < 2600, `given up after ${given} ms`)
 })
 
 test('what the game does after a step when something has been loaded belongs to that step', async () => {

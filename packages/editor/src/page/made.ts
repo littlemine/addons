@@ -6,6 +6,9 @@ import type { Mesh, Object3D, Scene } from 'three/webgpu'
 export const OWN = 'threert-editor.js'
 /** So much of the start of a game may go into remembering lines, in milliseconds. */
 const PATIENCE = 200
+/** What a game waits for before it asks for a file takes another time on every run. If it asks more steps sooner than on
+ *  the tape, an edit has brought that about. */
+const EARLY = 30
 
 /** Something that the game's loaders have asked for. */
 export interface Load {
@@ -16,8 +19,9 @@ export interface Load {
   came: number
   /** How many of those on the tape have been asked for. */
   taken: number
-  /** Those that are not loaded yet: which one on the tape each is, and before which step it was asked for now. */
-  ways: { due?: Due; more?: boolean; asked: number }[]
+  /** Those that are not loaded yet: which one on the tape each is, and before which step it was asked for now. `since`:
+   *  the same by the steps of the tape. */
+  ways: { due?: Due; more?: boolean; asked: number; since: number }[]
 }
 /** Before which steps of a tape a file had come and been asked for, and as which of all files. */
 export interface Due {
@@ -38,6 +42,8 @@ export class Made {
   steps = () => 0
   /** When each file had come on a tape. What comes sooner now waits for its step. */
   due?: Map<string, Due[]>
+  /** How often something had to wait for its step. */
+  held = 0
   private step = 1
   /** In the order of the tape. */
   private readonly early: [due: Due, hand: () => void, turn: object][] = []
@@ -139,6 +145,7 @@ export class Made {
   }
   private when(due: Due | undefined, hand: () => void) {
     if (!due || !this.due || (due.step <= this.step && !this.behind(due))) return hand()
+    this.held++
     if (!this.turn) queueMicrotask(() => (this.turn = undefined))
     const after = this.early.findIndex(([{ place }]) => place > due.place)
     this.early.splice(after < 0 ? this.early.length : after, 0, [due, hand, (this.turn ??= {})])
@@ -164,11 +171,13 @@ export class Made {
       l.asked++
       const next = this.due?.get(url)?.[l.taken]
       const before = l.ways.at(-1)?.due
-      // The tape had not asked for the next one before this one had come. An edit has brought it along, and it comes
-      // with this one.
-      const more = !!before && !(next && next.asked <= before.step)
+      // The tape asks for the next one only much later. This one comes when it comes.
+      const early = !!next && next.asked > this.step + EARLY
+      // Or the tape had not asked for it before the last one had come. An edit has brought this one along, and it comes
+      // with that one.
+      const more = early || (!!before && !(next && next.asked <= before.step))
       if (!more) l.taken++
-      l.ways.push({ due: more ? before : next, more, asked: this.steps() })
+      l.ways.push({ due: more ? before : next, more, asked: this.steps(), since: this.step })
       this.coming.add(l)
       itemStart.call(m, url)
     }
@@ -204,7 +213,7 @@ export class Made {
       const noted = function (this: unknown, ...results: unknown[]) {
         const [result] = results
         const { scene, scenes } = (result ?? {}) as { scene?: Object3D; scenes?: Object3D[] }
-        for (const root of scenes ?? [scene ?? (result as Object3D)])
+        for (const root of Array.isArray(scenes) ? scenes : [scene ?? (result as Object3D)])
           root?.traverse?.((o: Object3D) => {
             const { geometry } = o as Mesh
             // Copies of a model share its geometry.
