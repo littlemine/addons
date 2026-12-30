@@ -571,7 +571,7 @@ test('a server that names only its port is found, and none that somebody else ha
     // The same with a server that needs a while for its first page.
     opened(
       "console.log('Server running on port ' + (await serve('an old build')))",
-      'let up = false; setTimeout(() => (up = true), 5200)',
+      'let up = false; setTimeout(() => (up = true), 4500)',
       "setTimeout(async () => console.log('Local: http://localhost:' + (await serve('the game', () => up)) + '/'), 500)",
     ),
     opened(

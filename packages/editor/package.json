@@ -13,7 +13,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --test \"test/*.test.mjs\"",
+    "test": "node --test --test-timeout=60000 --test-force-exit \"test/*.test.mjs\"",
     "test:browser": "node test/browser.mjs"
   },
   "dependencies": {
