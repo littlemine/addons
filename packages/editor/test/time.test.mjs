@@ -550,6 +550,30 @@ test('a file that an edit has brought along is waited for a few steps later', as
   )
 })
 
+test('what a game does not do while it rests is not waited for', async () => {
+  let clock = 0
+  const click = { type: 'click', on: 'button' }
+  const frames = Array.from({ length: 60 }, (_, i) => [0, 100 + 16 * i, []])
+  const timers = Array.from({ length: 6 }, (_, i) => [1, 1100 + i, [], 70 + i, 1000])
+  const done = []
+  let at
+  const { through } = await replay(
+    {
+      steps: [[3, 0, []], ...frames, ...timers, [2, 1200, [], click]],
+      signs: frames.map((_, i) => [i + 2, i, i, i]),
+    },
+    {
+      now: () => ++clock,
+      signs: () => [0, 0, 0],
+      // An edit has broken it, or it has lost sooner.
+      ready: step => step[0] === 2 || (step[0] === 0 && step[1] < 100),
+      repeat: step => void (step[0] === 2 && done.push(step[3].type) && (at = clock)),
+    },
+  )
+  assert.deepEqual([done, through], [['click'], 1])
+  assert.ok(at < 7500, `the click came after ${at} ms`)
+})
+
 test('what came after a timer that an edit has taken out is there before the next click', async () => {
   const done = []
   const click = { type: 'click', on: 'button' }

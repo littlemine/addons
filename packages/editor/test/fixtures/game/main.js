@@ -105,6 +105,7 @@ const start = document.querySelector('#start')
 start.addEventListener('click', () => {
   menu.starts++
   start.hidden = true
+  document.cookie = `starts=${Number(document.cookie.split('starts=')[1] ?? 0) + 1}`
 })
 
 /** Every lost round is written down, and the game starts again. */

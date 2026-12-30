@@ -221,7 +221,8 @@ export async function playBack(
     time = step[1]
     await strays()
     while (signs[next] && signs[next]![0] < i) next++
-    if (signs[next]?.[0] === i) {
+    // A game that rests now does not do what it did then.
+    if (signs[next]?.[0] === i && asleep === undefined) {
       const [, wanted, drawn, heard] = signs[next]!
       const gap = time - seen
       if (wanted !== signs[next - 1]?.[1]) seen = time
@@ -244,7 +245,7 @@ export async function playBack(
         there = false
       }
     } else if (step[0] === 1) {
-      there = await timers.get(step[3])!(ready)
+      there = asleep === undefined ? await timers.get(step[3])!(ready) : ready()
       rings.get(step[3])!.shift()
     } else if (step[0] === 2 && !ready()) {
       const meant = MEANT.test(step[3].type)
@@ -282,5 +283,5 @@ export async function playBack(
   await strays()
   // What is to be seen is the change, and a new model may be all of it.
   await news(() => !isNew(Infinity), PATIENCE / 2)
-  return { through: steps.length, missed }
+  return { through: asleep ?? steps.length, missed }
 }

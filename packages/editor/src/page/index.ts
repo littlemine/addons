@@ -116,7 +116,8 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
 
   // ---- What the page keeps between visits ----
   const stores = new Stores(tape?.store ?? given)
-  if (given) deafen()
+  // What it plays for the agent leaves nothing there, from the first step of the tape on.
+  if (given || play) deafen()
   const store = stores.kept()
 
   // ---- three.js ----
@@ -666,8 +667,6 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       // Some games load themselves again when the player dies.
       listen.call(window, 'pagehide', finish)
       tell({ is: 'trying' })
-      // A look from elsewhere may give the game frames of its own.
-      deafen()
       time.recording = false
       fly()
       first = { ...show(), near: near() }

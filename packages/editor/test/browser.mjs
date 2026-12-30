@@ -313,9 +313,13 @@ async function run(browser, build, port, dense) {
     assert.deepEqual(filesOf(root), before, 'nothing of the editor is left in the project')
 
     // The creator stops the agent while it plays, or while it looks at what came of that.
+    const starts = async () => (await page.context().cookies()).find(c => c.name === 'starts')?.value
+    const started = await starts()
+    assert.ok(started > 0)
     await page.fill('textarea', 'Run far.')
     await page.keyboard.press('Enter')
     await page.waitForSelector('text=Trying it out for the agent')
+    assert.equal(await starts(), started, 'what is played for the agent counts as no start')
     await page.click('#cover >> text=Stop the change').catch(() => page.click('.doing >> text=Stop'))
     await page.waitForSelector('text=Stopped. Nothing of it is in the game.')
     await page.waitForFunction(() => !document.body.classList.contains('returning'))
