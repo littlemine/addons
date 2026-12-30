@@ -212,31 +212,6 @@ export class FreeCamera {
     }
   }
 
-  /** Whatever the game does with its camera now, the world sees it here. Returns what takes that back. */
-  stand(): () => void {
-    const camera = this.view.camera as Camera
-    const own = camera as unknown as Record<string, (...args: unknown[]) => unknown>
-    const here = this.matrix
-    const back = here.clone().invert()
-    const undo: (() => void)[] = []
-    for (const name of ['updateMatrixWorld', 'updateWorldMatrix']) {
-      const real = own[name]!
-      const its = Object.getOwnPropertyDescriptor(own, name)
-      undo.push(() => (its ? Object.defineProperty(own, name, its) : delete own[name]))
-      own[name] = (...args) => {
-        const changed = real.apply(camera, args)
-        camera.matrixWorld.copy(here as never)
-        camera.matrixWorldInverse.copy(back as never)
-        return changed
-      }
-    }
-    camera.updateMatrixWorld(true)
-    return () => {
-      for (const f of undo) f()
-      camera.updateMatrixWorld(true)
-    }
-  }
-
   /** The game's camera stands here now. What is fixed to it, such as a tool in the player's hand, stays where it is in
    *  the world, and a sky goes along. Returns what takes that back. */
   put(): () => void {

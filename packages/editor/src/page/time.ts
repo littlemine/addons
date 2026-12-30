@@ -29,7 +29,6 @@ const tidy = (ms: number) => Math.round(ms * 10) / 10
 const MOST_READS = 4096
 
 /** In milliseconds. */
-const HAIR = 0.001
 const LOOK = 0.01
 /** A game that has not looked at its clock for so long waits for something else, such as a timer. */
 const LONG = 250
@@ -241,18 +240,6 @@ export class Time {
     else timer.at += timer.wait * Math.max(1, Math.ceil((at - timer.at) / timer.wait))
     timer.since = this.browser.now()
     this.safely(timer.run)
-  }
-
-  /** One more frame of the held game. It is a frame like all others, and on the tape like them, but hardly any time has
-   *  passed for it. Not none, as some games divide by that. A game that waits for no frame gets none. */
-  still() {
-    if (!this.frames.size) return
-    this.latest += HAIR
-    this.lastFrame += HAIR
-    this.open([0, this.lastFrame, []])
-    this.runFrames(this.lastFrame)
-    this.step = undefined
-    this.after?.()
   }
 
   // ---- From a tape ----

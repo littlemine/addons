@@ -139,8 +139,6 @@ export class Stage {
   free?: FreeCamera
   /** On a tape, pictures would only cost time. The first ones show what is in them. */
   skip = false
-  /** The held game chooses what it would draw, and nothing is drawn. */
-  still = false
   /** The scenes of the last picture. */
   views: View[] = []
   onScene?: (scene: Scene) => void
@@ -181,11 +179,6 @@ export class Stage {
         if (!r._initialized) await r.init?.()
         r.render(scene, camera)
       }
-    // What the graphics card reckons moves things on, too.
-    for (const name of ['compute', 'computeAsync']) {
-      const real = own[name]
-      if (real) own[name] = (...args) => (stage.still ? Promise.resolve() : real.apply(r, args))
-    }
     // Passes of a pipeline draw their scenes from within.
     const inner = r._renderScene
     if (inner)
@@ -218,8 +211,6 @@ export class Stage {
         settings()
         return values()
       }
-      if (this.still)
-        return void this.next.push({ renderer: r, shown: !r.getRenderTarget(), run: again, put })
       if (this.skip && this.usual(scene, r.getRenderTarget())) {
         // Games ask their objects where they are, and drawing is what brings that up to date.
         for (const v of this.views) this.place(v)
@@ -232,7 +223,7 @@ export class Stage {
       const settings = settingsOf(r)
       this.next.push({ renderer: r, shown: false, run: () => void run(), put: () => settings() as undefined })
     }
-    if (!this.still) return this.within(run, own)
+    return this.within(run, own)
   }
 
   /** Whether this is drawn again and again. A picture that a game makes once, such as that of its sky for reflections, is
@@ -284,7 +275,7 @@ export class Stage {
       if (!of(this.next).some(c => c.shown) && of(this.calls).some(c => c.shown)) continue
       const other = <T extends { renderer: Renderer }>(list: T[]) => list.filter(c => c.renderer !== r)
       this.calls = [...other(this.calls), ...of(this.next)]
-      if (!this.still) this.views = [...other(this.views), ...this.nextViews.filter(v => v.renderer === r)]
+      this.views = [...other(this.views), ...this.nextViews.filter(v => v.renderer === r)]
     }
     this.next = []
     this.nextViews = []

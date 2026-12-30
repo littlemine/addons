@@ -103,26 +103,6 @@ test('a game that never looks at a clock goes on at once, too', () => {
   assert.ok(after.length > 4 && after.slice(1, -1).every(dt => dt > 10 && dt < 40), after.join(' '))
 })
 
-test('one more frame of a held game moves nothing and is on the tape', () => {
-  const b = browser()
-  const time = new Time(b.host)
-  const { seen } = game(time, () => 0)
-  b.pass(200)
-  const [at, x, steps] = [time.last, seen.at(-1)[2], time.steps.length]
-  // Between the game's last frame and the pause.
-  for (let i = 0; i < 90; i++) b.host.now()
-  time.hold()
-  for (let i = 0; i < 100; i++) time.still()
-  assert.ok(seen.at(-1)[2] - x < 0.2, `it went ${seen.at(-1)[2] - x} further`)
-  assert.ok(time.now() - at < 0.2)
-  assert.equal(time.steps.length, steps + 100, 'the same frames come again')
-  assert.ok(time.idle)
-  const count = seen.length
-  time.go()
-  b.pass(16)
-  assert.ok(seen.length > count, 'the game goes on')
-})
-
 test('a tape brings the same game to the same moment', async () => {
   const b = browser()
   const time = new Time(b.host)
@@ -746,16 +726,6 @@ test('a hand waits until the game listens for it', async () => {
     },
   )
   assert.deepEqual(done, [2])
-})
-
-test('one more picture of a game that waits for no frame is none, and moves no clock', () => {
-  const b = browser()
-  const time = new Time(b.host)
-  time.now()
-  time.hold()
-  const [at, steps] = [time.now(), time.steps.length]
-  time.still()
-  assert.deepEqual([time.now(), time.steps.length], [at, steps])
 })
 
 test('what the page hears while it loads does not end its start', () => {

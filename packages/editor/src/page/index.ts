@@ -22,7 +22,6 @@ import { Made, OWN } from './made.ts'
 import { type Hit, Picker } from './pick.ts'
 import { over, wordsOf } from './over.ts'
 import { modelOf } from './shape.ts'
-import { Sight } from './sight.ts'
 import { Sound } from './sound.ts'
 import { Stage } from './stage.ts'
 import { Stores, deafen } from './store.ts'
@@ -130,7 +129,6 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     else stage.observe(detail)
   })
   const picker = new Picker(stage, made)
-  const sight = new Sight(stage, time)
   const sound = new Sound()
 
   time.drawing = () => stage.drawing
@@ -261,7 +259,6 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     look.home()
     // Passes that look back at earlier pictures find the game's own again.
     if (roamed) {
-      sight.choose(undefined)
       sharpen()
       tell({ is: 'free', roamed: (roamed = false) })
     }
@@ -270,7 +267,6 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
 
   time.whileHeld = () => {
     look.frame()
-    if (moved) sight.choose(stage.free)
     if (moved) stale = SHARP
     if (!stale) return
     stale--
@@ -345,7 +341,6 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     // What is small and close by would be before the near plane of many a game.
     if (far / 10 < (view.camera as PerspectiveCamera).near) camera.cut = far / 10
     stage.free = camera
-    sight.choose(camera)
     try {
       return picture([])
     } finally {
@@ -353,9 +348,8 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     }
   }
 
-  /** The creator's own view is there again, after pictures that are only for the agent. `away`: from elsewhere. */
-  function restore(away = false) {
-    if (away) sight.choose(stage.free)
+  /** The creator's own view is there again, after pictures that are only for the agent. */
+  function restore() {
     stage.repeat()
     stale = SHARP
   }
@@ -372,7 +366,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       const picture = piece(n, box.left + x * box.width, box.top + y * box.height)
       return picture ? [{ n, picture }] : []
     })
-    if (spots.length) restore(spots.some(s => s.from))
+    if (spots.length) restore()
     return out
   }
 
@@ -661,7 +655,6 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       camera.turned.copy(new Quaternion().fromArray(free, 3))
       camera.zoom = zoom ?? 1
       roamed = placed = true
-      sight.choose(camera)
       stage.repeat()
       stale = SHARP
       tell({ is: 'free', roamed })
