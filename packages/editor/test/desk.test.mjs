@@ -1220,6 +1220,24 @@ test('a new error is seen among many old ones', async t => {
   assert.equal(read(), 'let size = 2\n', 'only the round that has broken something is taken back')
 })
 
+test('more old errors than can be told are all old', async t => {
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  const wrong = [1, 2, 3, 4, 5, 6, 7, 8].map(n => `no bark${'!'.repeat(n)}`)
+  const { heard, say, until } = setup(
+    t,
+    [
+      () => ({ ...done('Let me see.'), views }),
+      change('let size = 2\n', done('Bigger.')),
+      ...Array.from({ length: 9 }, () => () => done('Bigger.')),
+    ],
+    () => ({ errors: wrong, off: 0, picture: picture('now') }),
+  )
+  await say('Bigger.', { pack })
+  await until('done')
+  assert.equal(heard.length, 3)
+  for (const text of heard) assert.doesNotMatch(text, /went wrong after your change/)
+})
+
 /** A type check that takes each line BAD for an error. */
 function typed(root) {
   const bin = join(root, 'node_modules/typescript/bin')

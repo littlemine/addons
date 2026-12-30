@@ -277,7 +277,7 @@ export class Desk {
     const all = [...new Set(errors.map(e => String(e).slice(0, 600)))].filter(e => !old.has(plain(e)))
     const { old: before = [] } = this.state.wishes.find(w => w.id === id) ?? {}
     const isNew = (e: string) => !before.includes(plain(e))
-    return all.sort((a, b) => Number(isNew(b)) - Number(isNew(a))).slice(0, 6)
+    return all.sort((a, b) => Number(isNew(b)) - Number(isNew(a)))
   }
   /** Whether all that is still wrong with it was wrong before. */
   private fine({ id, open = [], old = [] }: Wish) {
@@ -570,6 +570,7 @@ export class Desk {
       }
       const {
         wrong,
+        all = wrong,
         still,
         picture,
         near = [],
@@ -583,7 +584,7 @@ export class Desk {
       wish.open = wrong.length ? wrong : undefined
       // What an earlier round has changed is nothing that they do not know.
       const changed = wish.changes.length > 0 && history.since(wish.id)
-      if (load && !changed) old = wish.old = wrong.map(plain).filter(e => !mine.includes(e))
+      if (load && !changed) old = wish.old = all.map(plain).filter(e => !mine.includes(e))
       const bad = (changed || !load) && wrong.some(e => !old.includes(plain(e)))
       const both = picture && this.before ? [this.before, picture] : []
       // An error may go back to it once more than a look, so that its last change is none that nobody has tried.
@@ -624,14 +625,17 @@ export class Desk {
     this.show()
   }
 
-  /** Loads the changed game. Returns whatever is wrong now and was not before, `still` what it goes on saying, and what it
-   *  looks like. `play`: what is to be tried in it. `views`: what the agent wants to look at. */
+  /** Loads the changed game. Returns what is wrong now and was not before, `all` of it if that is more than can be told,
+   *  `still` what it goes on saying, and what it looks like. `play`: what is to be tried in it. `views`: what the agent
+   *  wants to look at. */
   private async attempt(
     wish: Wish,
     play?: Part[],
     views?: Spot[],
   ): Promise<
-    { wrong: string[]; still?: string[]; lost?: boolean } & Partial<Omit<Loaded, 'do' | 'load' | 'errors'>>
+    { wrong: string[]; all?: string[]; still?: string[]; lost?: boolean } & Partial<
+      Omit<Loaded, 'do' | 'load' | 'errors'>
+    >
   > {
     const { root } = this.options
     const broken = await unreadable(root, wish.changes)
@@ -647,9 +651,9 @@ export class Desk {
     const { errors = [], picture, near, off, missed, words } = loaded ?? {}
     // Without anything to hold them against, those in the files that it has changed are its own.
     const own = now.filter(e => wish.changes.some(({ path }) => e.startsWith(`${path}(`)))
-    const wrong = [
-      ...new Set([...this.strange(errors, wish.id), ...(before ? added(before, now) : own).slice(0, 12)]),
-    ]
+    const strange = this.strange(errors, wish.id)
+    const mistakes = (before ? added(before, now) : own).slice(0, 12)
+    const wrong = [...new Set([...strange.slice(0, 6), ...mistakes])]
     // The game's page has written this.
     const shown = (p?: string) => (isPicture(p) ? p : undefined)
     const close = near?.filter(
@@ -672,7 +676,8 @@ export class Desk {
     // New ones that are too many to be told are none that were there before.
     const said = new Set(errors.map(e => String(e).slice(0, 600)))
     const still = [...said].filter(e => !this.strange([e], wish.id).length)
-    return { wrong, still: still.slice(0, 6), ...seen, off, missed, lost, tried: play && (tried ?? []) }
+    const all = [...strange, ...mistakes]
+    return { wrong, all, still: still.slice(0, 6), ...seen, off, missed, lost, tried: play && (tried ?? []) }
   }
 
   /** What is not finished is taken back, as if the creator had stopped it. A question can wait. */

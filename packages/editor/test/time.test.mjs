@@ -1016,6 +1016,20 @@ test('a game that had to wait for something and does not any more is not ahead o
   }
 })
 
+test('a rest ends by a timer that any hand in it has set, not only the last one', async () => {
+  const key = type => ({ type, code: 'KeyA', key: 'a' })
+  const steps = [
+    [3, 0, []],
+    ...Array.from({ length: 6 }, (_, i) => [0, 100 + i * (1000 / 60), []]),
+    [2, 500, [], key('keydown')],
+    [2, 600, [], key('keyup')],
+    [1, 1500, [], 1000, 1500],
+  ]
+  let frames = 0
+  await replay({ steps, signs: [], rests: [7, 8, 9] }, { repeat: step => (frames += step[0] === 0) })
+  assert.ok(frames > 80 && frames < 95, `${frames} frames`)
+})
+
 test('a start screen that an edit has made to move does so', async () => {
   const still = live(60, [])
   const time = new Time(browser().host)
