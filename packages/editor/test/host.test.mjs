@@ -15,7 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { get } from 'node:http'
+import { createServer, get } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -537,6 +537,25 @@ test('the address of the game is the one that has a page, however the command sa
   }
 })
 
+test('a server that names only its port is found, and not one that somebody else has there', async t => {
+  const other = createServer((_, r) => r.writeHead(200, { 'content-type': 'text/html' }).end('another'))
+  await new Promise(done => other.listen(0, '127.0.0.1', done))
+  t.after(() => other.close())
+  const { root } = folder(t, {
+    'package.json': '{"scripts":{"dev":"node serve.js"}}',
+    'serve.js': `
+      console.log('Something is already running on port ${other.address().port}.')
+      const server = require('node:http').createServer((q, r) => r.writeHead(200, { 'content-type': 'text/html' }).end('the game'))
+      server.listen(0, '127.0.0.1', () => console.log('Server listening on port ' + server.address().port))`,
+  })
+  const game = await serveGame({ root, port: 0, script: () => '', editor: () => '' })
+  try {
+    assert.match(await (await fetch(game.url, { headers: { accept: 'text/html' } })).text(), /the game/)
+  } finally {
+    await game.close()
+  }
+})
+
 test('the game’s own server ends with the editor, whatever ends that', { timeout: 20_000 }, async t => {
   const { root } = folder(t, {
     'package.json': '{"scripts":{"dev":"node serve.js"}}',
@@ -632,7 +651,12 @@ test('the agent has the model that the creator has chosen for it', t => {
   })
   Object.assign(process.env, { CLAUDE_CONFIG_DIR: root, CODEX_HOME: root })
   delete process.env.ANTHROPIC_MODEL
-  assert.deepEqual([usual('claude'), usual('codex')], [{}, {}])
+  const none = { model: undefined, effort: undefined }
+  assert.deepEqual([usual('claude'), usual('codex')], [none, none])
+  // Somebody who has no settings may still have said it in the shell.
+  process.env.ANTHROPIC_MODEL = 'sonnet'
+  assert.equal(usual('claude').model, 'sonnet')
+  delete process.env.ANTHROPIC_MODEL
   put('settings.json', '{"model":"opus","effortLevel":"high","hooks":{"Stop":[]}}')
   assert.deepEqual(usual('claude'), { model: 'opus', effort: 'high' })
   put('config.toml', 'model = "one"\nmodel_reasoning_effort = "low"\n\n[profiles.other]\nmodel = "two"\n')
@@ -659,6 +683,8 @@ test('programs come from the creator’s own setup, never from the game', t => {
   assert.throws(() => read({ programs: [{ run: 'a; rm -rf b', use: 'x' }] }), /shell/)
   assert.throws(() => read({ programs: [{ run: '/no/such/file', use: 'x' }] }), /there is no/)
   assert.throws(() => read({ programs: [{ run: 'bin/shaper', use: 'x' }] }), /whole path/)
+  assert.throws(() => read({ programs: [{ run: 'C:\\tools\\shaper.exe', use: 'x' }] }), /C:\/tools/)
+  assert.throws(() => read({ programs: [{ run: 'shaper', use: 'x', guide: 'shaper.md' }] }), /whole path/)
   assert.throws(() => read({ program: [] }), /"program"/)
 })
 

@@ -291,7 +291,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       picture: piece(n, x, y),
     })
     marks()
-    stale = SHARP
+    restore()
   }
 
   /** Where the marks are on the window, from where the creator looks now. */
@@ -326,13 +326,10 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       return picture([{ n, x, y }], { x, y })
     } finally {
       camera.glass = undefined
-      // The creator has nothing of it.
-      stage.repeat()
-      stale = SHARP
     }
   }
 
-  /** The picture from somewhere else. The creator's own view is there again after that. */
+  /** The picture from somewhere else. */
   function from(at: Triple, to: Triple): string | undefined {
     const view = stage.main()
     if (!view) return
@@ -348,17 +345,23 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
     if (far / 10 < (view.camera as PerspectiveCamera).near) camera.cut = far / 10
     stage.free = camera
     sight.choose(camera)
-    const seen = picture([])
-    stage.free = free
-    sight.choose(free)
+    try {
+      return picture([])
+    } finally {
+      stage.free = free
+    }
+  }
+
+  /** The creator's own view is there again, after pictures that are only for the agent. */
+  function restore() {
+    sight.choose(stage.free)
     stage.repeat()
     stale = SHARP
-    return seen
   }
 
   /** What the creator had pointed at, as far as it is in sight now, and what the agent wants to look at. */
-  const near = (): Near[] =>
-    spots.flatMap(({ n, point, from: at }) => {
+  function near(): Near[] {
+    const out = spots.flatMap(({ n, point, from: at }) => {
       const other = at && from(at, point)
       if (at) return other ? [{ n, picture: other }] : []
       const camera = look.camera()
@@ -368,6 +371,9 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       const picture = piece(n, box.left + x * box.width, box.top + y * box.height)
       return picture ? [{ n, picture }] : []
     })
+    if (spots.length) restore()
+    return out
+  }
 
   /** The game's picture for the agent, with the clicked places on it. `around`: only a piece of it. */
   function picture(
@@ -636,7 +642,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       return { through: 0, missed: 0 }
     })
     const whole = through === tape.steps.length
-    await made.hand(Infinity)
+    await made.over()
     stage.skip = false
     overtake()
     stage.settle()
@@ -665,14 +671,15 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       // Some games load themselves again when the player dies.
       listen.call(window, 'pagehide', finish)
       tell({ is: 'trying' })
+      // A look from elsewhere may give the game frames of its own.
+      deafen()
+      time.recording = false
       fly()
       first = { ...show(), near: near() }
       home()
       // In a window out of sight, the game would get no frames, but its timers would ring.
       const go = () => (document.hidden ? time.hold() : time.go())
-      deafen()
       trying = go
-      time.recording = false
       input.try()
       go()
       await tryOut(

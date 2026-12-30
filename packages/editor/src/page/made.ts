@@ -41,7 +41,10 @@ export class Made {
   private step = 1
   /** In the order of the tape. */
   private readonly early: [due: Due, hand: () => void, turn: object][] = []
-  private handing = false
+  private busy = false
+  private handing?: Promise<void>
+  /** Even if something that came before it is still on its way. */
+  private all = false
   /** What comes in one go. */
   private turn?: object
   private readonly loads = new Map<string, Load>()
@@ -102,12 +105,21 @@ export class Made {
   async hand(step?: number, all = step === undefined) {
     if (step === undefined && !this.early.length) return
     this.step = step ?? this.early[0]![0].step
-    if (this.handing) return
-    this.handing = true
+    this.all ||= all
+    if (!this.busy) this.handing = this.give()
+    await this.handing
+  }
+  /** The tape is through. What waits comes now, and what is still on its way comes when it comes. */
+  async over() {
+    this.due = undefined
+    await this.hand(Infinity, true)
+  }
+  private async give() {
+    this.busy = true
     let last: object | undefined
     while (this.early.length) {
       const [due, hand, turn] = this.early[0]!
-      if (due.step > this.step || (!all && this.behind(due))) break
+      if (due.step > this.step || (!this.all && this.behind(due))) break
       if (last && last !== turn) {
         // A game that awaits a file asks for the next one before the manager hears that the first is there.
         last = undefined
@@ -123,16 +135,17 @@ export class Made {
         reportError(e)
       }
     }
-    this.handing = false
+    this.busy = this.all = false
   }
   private when(due: Due | undefined, hand: () => void) {
-    if (!due || (due.step <= this.step && !this.behind(due))) return hand()
+    if (!due || !this.due || (due.step <= this.step && !this.behind(due))) return hand()
     if (!this.turn) queueMicrotask(() => (this.turn = undefined))
     const after = this.early.findIndex(([{ place }]) => place > due.place)
     this.early.splice(after < 0 ? this.early.length : after, 0, [due, hand, (this.turn ??= {})])
   }
-  /** Whether something that came before it on the tape is on its way. */
+  /** Whether something that came before it on the tape is on its way, or waits as well. */
   private behind({ place }: Due) {
+    if ((this.early[0]?.[0].place ?? Infinity) < place) return true
     for (const { ways } of this.coming) if ((ways[0]?.due?.place ?? Infinity) < place) return true
     return false
   }

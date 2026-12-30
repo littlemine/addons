@@ -188,7 +188,7 @@ export class Picker {
 
   /** How much the picture differs at some places while something is drawn in another way, and how much is no difference
    *  yet, as pictures with noise differ by themselves. */
-  private judge(places: Place[]): [by: (draw: () => Look) => number[], least: number[]] {
+  private judge(places: Place[]): [by: (draw: () => Look) => number[], least: number[], noise: number[]] {
     let last = this.look(places)
     let noise: number[] = []
     for (let i = 0; i < REST; i++) {
@@ -197,13 +197,14 @@ export class Picker {
       last = next
       if (Math.max(...noise) * 3 < LEAST) break
     }
-    // Light that is gathered over many frames goes on changing for long. So each is told from those right before and after.
+    // Light that is gathered over many frames goes on changing for long. So each is told from the middle between those
+    // right before and after. The one after still has most of what was different, if a frame keeps most of the last.
     const by = (draw: () => Look) => {
       const [before, now] = [last, draw()]
       last = this.look(places)
-      return now.map((l, k) => Math.min(unlike(before[k]!, l), unlike(last[k]!, l)))
+      return now.map((l, k) => unlike(l, before[k]!, last[k]!))
     }
-    return [by, noise.map(n => Math.max(LEAST, n * 3))]
+    return [by, noise.map(n => Math.max(LEAST, n * 3)), noise]
   }
 
   /** The same for one place while some things are away. */
@@ -236,8 +237,11 @@ export class Picker {
     const { near, far: end } = camera.view.camera as PerspectiveCamera
     // Between two planes in one place there is no picture.
     const far = near + (end - near) * 0.9999
-    const [by, least] = this.judge(places)
-    const gone = (d: number) => by(() => this.cut(camera, places, d)).map((n, i) => n > least[i]!)
+    const [by, least, noise] = this.judge(places)
+    const cut = (d: number) => by(() => this.cut(camera, places, d))
+    // The nearest pane of a faint thing is fainter still.
+    const some = cut(far).map((n, i) => Math.max(noise[i]! * 3, Math.min(least[i]!, n / 10)))
+    const gone = (d: number) => cut(d).map((n, i) => n > some[i]!)
     const even = camera.flat || !(near > 0)
     const stop = (k: number) =>
       even ? near + ((far - near) * k) / STOPS : near * (Math.min(far, near * 1e6) / near) ** (k / STOPS)
@@ -573,9 +577,10 @@ function shown(hits: Intersection[]): Intersection[] {
     .sort((a, b) => a.distance - b.distance)
 }
 
-function unlike(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
+/** How far a picture is from another one, or from the middle of two. */
+function unlike(a: Uint8ClampedArray, b: Uint8ClampedArray, c = b): number {
   let sum = 0
-  for (let i = 0; i < a.length; i++) if (i % 4 !== 3) sum += Math.abs(a[i]! - b[i]!)
+  for (let i = 0; i < a.length; i++) if (i % 4 !== 3) sum += Math.abs(a[i]! - (b[i]! + c[i]!) / 2)
   return sum / (a.length * 0.75)
 }
 

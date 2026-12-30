@@ -158,8 +158,10 @@ export class Look {
   private orbit(camera: FreeCamera, { point, facing }: Spot, side: number, rise: number) {
     const stood = [camera.at.clone(), camera.turned.clone()] as const
     const out = (way: Vector3) => camera.at.clone().sub(point).normalize().dot(way)
-    // A hand that holds on to the floor does not go below it. Without knowing what it holds, it stays above.
-    const floor = facing ?? (out(camera.up) > 0 ? camera.up : undefined)
+    // A hand that holds on to the floor does not go below it. Without knowing what it holds, it stays above. A wall is
+    // no floor: who goes around it to its back can still go up and down there.
+    const level = facing && Math.abs(facing.dot(camera.up)) > 0.5
+    const floor = facing ? (level ? facing : undefined) : out(camera.up) > 0 ? camera.up : undefined
     camera.turn(point, side, rise)
     if (!floor || out(floor) > 0.03) return
     camera.at.copy(stood[0])

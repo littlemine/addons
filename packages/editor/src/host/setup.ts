@@ -28,20 +28,26 @@ export const SETUP = join(homedir(), '.config', 'threert-editor.json')
 export function usual(agent: Setup['agent']): Pick<Setup, 'model' | 'effort'> {
   const { CLAUDE_CONFIG_DIR, CODEX_HOME, ANTHROPIC_MODEL } = process.env
   const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
-  try {
-    if (agent === 'claude') {
-      const file = join(CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')
-      const { model, effortLevel } = JSON.parse(readFileSync(file, 'utf8'))
-      return { model: ANTHROPIC_MODEL || text(model), effort: text(effortLevel) }
+  const settings = (...path: [string, string]) => {
+    try {
+      return readFileSync(join(...path), 'utf8')
+    } catch {
+      return ''
     }
-    const file = join(CODEX_HOME || join(homedir(), '.codex'), 'config.toml')
-    // What stands before its first table counts for every project.
-    const [top = ''] = readFileSync(file, 'utf8').split(/^\s*\[/m)
-    const value = (key: string) => top.match(new RegExp(`^\\s*${key}\\s*=\\s*["']([^"']+)`, 'm'))?.[1]
-    return { model: value('model'), effort: value('model_reasoning_effort') }
-  } catch {
-    return {}
   }
+  if (agent === 'claude') {
+    let own: Record<string, unknown> = {}
+    try {
+      own = JSON.parse(settings(CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')) ?? {}
+    } catch {
+      // There are none.
+    }
+    return { model: ANTHROPIC_MODEL || text(own.model), effort: text(own.effortLevel) }
+  }
+  // What stands before its first table counts for every project.
+  const [top = ''] = settings(CODEX_HOME || join(homedir(), '.codex'), 'config.toml').split(/^\s*\[/m)
+  const value = (key: string) => top.match(new RegExp(`^\\s*${key}\\s*=\\s*["']([^"']+)`, 'm'))?.[1]
+  return { model: value('model'), effort: value('model_reasoning_effort') }
 }
 
 /** `project`: the game's folder. */
@@ -67,11 +73,15 @@ export function readSetup(project: string, file = process.env.THREERT_EDITOR_SET
       throw Error(`${file}: a program needs "run" and "use".`)
     if (!/^([A-Za-z]:)?[\w./+@-]+$/.test(p.run))
       throw Error(
-        `${file}: "${p.run}" has characters that a shell would read as its own, such as a space. Make a link to it with a plain name.`,
+        p.run.includes('\\')
+          ? `${file}: a shell reads "\\" as its own. Write ${p.run.replaceAll('\\', '/')}.`
+          : `${file}: "${p.run}" has characters that a shell would read as its own, such as a space. Make a link to it with a plain name.`,
       )
     if (/[\\/]/.test(p.run) && !isAbsolute(p.run))
       throw Error(`${file}: "${p.run}" needs its whole path, or its name alone.`)
     if (isAbsolute(p.run) && !existsSync(p.run)) throw Error(`${file}: there is no ${p.run}.`)
+    // The agent stands in the game's folder.
+    if (p.guide && !isAbsolute(p.guide)) throw Error(`${file}: "${p.guide}" needs its whole path.`)
     if (p.guide && !existsSync(p.guide)) throw Error(`${file}: there is no ${p.guide}.`)
     for (const path of [p.run, p.guide])
       if (path && inside(path)) throw Error(`${file}: ${path} lies in the game's folder.`)

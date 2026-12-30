@@ -97,7 +97,7 @@ button.quiet:hover {
   white-space: nowrap;
   background: var(--sheet);
   border: 1px solid var(--line);
-  opacity: 0.35;
+  opacity: 0.6;
   transition: opacity 0.2s;
 }
 #pill:hover,

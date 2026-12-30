@@ -174,6 +174,39 @@ test('files come in the order of the tape, and what fails has its place, too', a
   assert.deepEqual(got, ['a', 'no b', 'c'])
 })
 
+test('one that comes while others are being handed over waits for its turn', async () => {
+  const made = new Made(() => 0)
+  const { loader, come } = pictures(made)
+  made.due = tapeOf([5, 'a'], [5, 'b'], [5, 'c'])
+  const got = []
+  for (const url of ['a', 'b', 'c']) loader.load(url, () => got.push(url))
+  await come('a')
+  await come('b')
+  const handed = made.hand(5)
+  // Between a and b, c is there.
+  void come('c')
+  await handed
+  await new Promise(done => setTimeout(done))
+  assert.deepEqual(got, ['a', 'b', 'c'])
+})
+
+test('nothing waits any more for one that never comes, once all are asked for or the tape is through', async () => {
+  const made = new Made(() => 0)
+  const { loader, come } = pictures(made)
+  made.due = tapeOf([5, 'never'], [5, 'b'], [5, 'c'], [8, 'd'])
+  const got = []
+  for (const url of ['never', 'b', 'c', 'd']) loader.load(url, () => got.push(url))
+  await come('b')
+  await come('c')
+  // The second one asks for all while the first is at it.
+  void made.hand(5)
+  await made.hand(5, true)
+  assert.deepEqual(got, ['b', 'c'])
+  await made.over()
+  await come('d')
+  assert.deepEqual(got, ['b', 'c', 'd'])
+})
+
 test('a manager is not done while the game asks for the next file', async () => {
   const made = new Made(() => 0)
   let loaded = 0

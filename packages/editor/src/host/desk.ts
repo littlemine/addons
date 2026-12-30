@@ -548,9 +548,9 @@ export class Desk {
       // If it still goes wrong with a newer change, the game has said so again.
       if (!own || way.lost) this.hear(late.filter(e => !wrong.includes(e)))
       wish.open = wrong.length ? wrong : undefined
-      if (load && !wish.changes.length) old = wrong.map(plain)
       // What an earlier round has changed is nothing that they do not know.
       const changed = wish.changes.length > 0 && history.since(wish.id)
+      if (load && !changed) old = wrong.map(plain)
       const bad = (changed || !load) && wrong.some(e => !old.includes(plain(e)))
       const both = picture && this.before ? [this.before, picture] : []
       // An error may go back to it once more than a look, so that its last change is none that nobody has tried.

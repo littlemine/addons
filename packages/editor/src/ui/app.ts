@@ -38,14 +38,17 @@ function h<K extends keyof HTMLElementTagNameMap>(
 
 /** So long, in milliseconds, a game that starts from its beginning is watched for errors. */
 const WATCHED = 2500
-/** So long the held game may take to write down what is in it. */
+/** So long the held game may take to write down what is in it, and with pictures from close by and elsewhere. */
 const PACKED = 15_000
+const LOOKED = 60_000
 
 let state = window.__state
 let held = false
 let roamed = false
 let folded = false
 let returning: number | undefined
+/** The game is there, and the agent gets its pictures. */
+let looking = false
 /** The agent plays with its change. */
 let trying = false
 /** What there is to say about the game, and about what the creator has asked for last. */
@@ -148,7 +151,7 @@ let packed: ((p?: Pack, whole?: boolean) => void) | undefined
 const pack = (what: { models?: boolean; tape?: boolean; near?: boolean } = {}) =>
   new Promise<Pack | undefined>(done => {
     packed?.()
-    const late = setTimeout(() => packed?.(), PACKED)
+    const late = setTimeout(() => packed?.(), what.near ? LOOKED : PACKED)
     packed = (p, whole) => {
       // The answer to an earlier question.
       if (p && !whole !== !what.tape) return
@@ -348,7 +351,10 @@ async function arrived({ off, missed, trial }: Extract<FromGame, { is: 'back' }>
     notice = `The game’s camera is ${off!.toFixed(1)} away from where it was. The change does that, or the game went another way this time.`
   else if (missed)
     notice = 'The game went another way this time. Some of what you clicked or typed is not there any more.'
-  const { picture, near, moment } = (await pack({ near: current(state)?.stage === 'trying' })) ?? {}
+  looking = current(state)?.stage === 'trying'
+  show()
+  const { picture, near, moment } = (await pack({ near: looking })) ?? {}
+  looking = false
   if (mine !== turn) return
   returning = undefined
   if (kept && picture && !lost) kept.picture = picture
@@ -568,7 +574,7 @@ function show() {
         ? (wish.doing ?? 'Working')
         : answered
           ? `The agent says: ${said}`
-          : `Pause${notice && ` · ${notice}`}`
+          : `Pause  \`${notice && ` · ${notice}`}`
   pill.className = asking || answered ? 'asks' : works ? 'busy' : ''
   document.title = `${asking || answered ? '● ' : ''}${state.project} – editor`
   words.placeholder = asking
@@ -576,7 +582,7 @@ function show() {
     : on
       ? 'What is not right yet?'
       : 'What should be different? Click things in the game to point at them.'
-  send.textContent = asking ? 'Answer' : 'Send'
+  send.textContent = sending ? 'Sending …' : asking ? 'Answer' : on ? 'Go on' : 'Send'
   send.disabled = !!works || busy()
   note.textContent = gone
     ? 'The editor has ended. Start it again in the terminal.'
@@ -587,10 +593,12 @@ function show() {
   // Its buttons stay the same ones, as a click on one that is replaced meanwhile is lost.
   far.textContent = trying
     ? 'Trying it out for the agent'
-    : returning
-      ? `Playing back to where you were: ${Math.round(returning * 100)} %`
-      : 'Loading the changed game'
-  if (returning && !trying) bar.value = returning
+    : looking
+      ? 'Taking pictures for the agent'
+      : returning
+        ? `Playing back to where you were: ${Math.round(returning * 100)} %`
+        : 'Loading the changed game'
+  if (returning && !trying && !looking) bar.value = returning
   else bar.removeAttribute('value')
   halt.hidden = !works
   chips.replaceChildren(

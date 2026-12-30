@@ -141,7 +141,7 @@ export async function edit({ target, command, log, port: wanted, setup, agent, h
       work,
       game: game.url,
       name: basename(root),
-      agentName: [setup.agent, setup.model].filter(Boolean).join(' with '),
+      agentName: `${setup.agent} with ${setup.model ?? 'its default model'}`,
       models: setup.programs.length > 0,
       agent: agent ?? (setup.agent === 'codex' ? new Codex(setup, settings) : new Claude(setup, settings)),
       source: address => game.source(address),

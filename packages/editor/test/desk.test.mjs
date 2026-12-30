@@ -1126,6 +1126,27 @@ test('what the game says without any change is not laid to the change, but still
   assert.deepEqual(seen[2], ['before', 'after 2', 'with Space'])
 })
 
+test('nor in a wish that goes on, after a look before its next change', async t => {
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  const { heard, say, until } = setup(
+    t,
+    [
+      change('let size = 2\n', done('Bigger.')),
+      () => done('Bigger.'),
+      () => ({ ...done('Let me see.'), views }),
+      change('let size = 3\n', done('Bigger still.')),
+      () => done('Bigger still.'),
+    ],
+    load => ({ errors: load > 1 ? ['jump is not defined'] : [], off: 0, picture: picture('now') }),
+  )
+  await say('Bigger.', { pack })
+  await until('done')
+  await say('A bit more.', { on: true, pack })
+  await until('done')
+  assert.match(heard[3], /did so before you changed anything.*\njump is not/)
+  assert.doesNotMatch(heard[4], /went wrong after your change/)
+})
+
 test('the limit of a day that changed nothing says nothing about the game', async t => {
   const first = setup(t, [
     () => {

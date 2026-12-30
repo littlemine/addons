@@ -95,6 +95,8 @@ export function commandOf(root: string, wanted?: string): string[] | undefined {
 const isOurs = ({ headers }: IncomingMessage) => /^127\.0\.0\.1:\d+$/.test(headers.host ?? '')
 
 const PLACE = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(:\d+)?([/?#][^\s)'"`,;<>\]}]*)?/g
+/** Some name only their port: "Server listening on port 3000". */
+const PORT = /\b(?:listening|running|serving|started|ready)\b.*?(?:\bport|\bon|:)\W{0,3}(\d{4,5})\b/i
 /** After so long without a page the creator hears what is waited for, in milliseconds. */
 const PATIENCE = 10_000
 /** The rest of a line that comes in pieces is there by then. */
@@ -164,11 +166,16 @@ function serve(
       // Nobody here can look into those.
       if (all.length && all.every(a => a.startsWith('https:'))) settle(all[0]!)
       else if (all.length) log(`The editor waits for a page at ${all.join(' or ')}.`)
-      else log('The editor waits for this command to name an address, such as http://localhost:3000.')
+      else
+        log(
+          'The editor waits for this command to name an address, such as http://localhost:3000. If the game is plain files, give the editor its page instead.',
+        )
     }
     setTimeout(remind, PATIENCE).unref()
     const seek = (line: string) => {
-      for (const [place] of line.matchAll(PLACE)) {
+      // One that somebody else has there is not the game.
+      const port = /\balready\b|\bin use\b|https?:/i.test(line) ? undefined : line.match(PORT)?.[1]
+      for (const [place] of (port ? `http://localhost:${port}` : line).matchAll(PLACE)) {
         const found = place.replace(/[.:!?]+$/, '').replace(/\/\/(0\.0\.0\.0|\[::\])/, '//127.0.0.1')
         if (settled || named.has(found)) continue
         named.add(found)

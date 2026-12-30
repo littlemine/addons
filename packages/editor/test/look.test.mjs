@@ -108,6 +108,57 @@ test('in a room, a camera that goes around something stays before the walls, and
   assert.ok(off() > 6.5 && off() < 7.4, `with the wheel it is ${off()} away`)
 })
 
+test('the picture tells what is gone, also if each drawing keeps most of the one before', () => {
+  for (const fresh of [1, 0.2, 0.1, 0.05]) {
+    let gone = false
+    let light = 200
+    const picker = new Picker({}, {})
+    picker.look = () => {
+      light += ((gone ? 60 : 200) - light) * fresh
+      return [new Uint8ClampedArray(100).fill(light)]
+    }
+    picker.without = ([thing], draw) => {
+      gone = thing === 'wall'
+      const seen = draw()
+      gone = false
+      return seen
+    }
+    const [change, least] = picker.missing([0, 0])
+    for (const thing of ['wall', 'nothing', 'nothing', 'wall', 'nothing'])
+      assert.equal(change([thing]) > least, thing === 'wall', `${thing}, with ${fresh} of each drawing`)
+  }
+})
+
+test('who goes around a wall can still go up and down, and nobody goes below a floor', () => {
+  Object.assign(globalThis, { innerWidth: 1000, innerHeight: 600 })
+  const camera = new PerspectiveCamera(60, 1000 / 600, 0.1, 1000)
+  camera.position.set(0, 1.5, 6)
+  const box = { left: 0, top: 0, width: 1000, height: 600 }
+  const renderer = { domElement: { getBoundingClientRect: () => box } }
+  const main = { camera, scene: new Scene(), renderer, area: { x: 0, y: 0, w: 1, h: 1 } }
+  const drag = (facing, ...moves) => {
+    const look = new Look(
+      { main: () => main },
+      {
+        now: () => 0,
+        under: () => ({ point: new Vector3(0, 1, 0), facing }),
+        room: (free, to) => free.at.distanceTo(to),
+        moved() {},
+        click() {},
+      },
+    )
+    const hand = (type, [clientX, clientY]) => look.handle({ type, clientX, clientY, button: 0, buttons: 1 })
+    hand('pointerdown', [500, 300])
+    for (const m of moves) hand('pointermove', m)
+    return look.camera().at
+  }
+  // To the back of the wall, and up there.
+  const behind = drag(new Vector3(0, 0, 1), [700, 300], [800, 300], [800, 350])
+  assert.ok(behind.z < -3, `they are at ${behind.z}`)
+  assert.ok(behind.y > 3, `they are ${behind.y} high`)
+  assert.ok(drag(new Vector3(0, 1, 0), [500, 280], [500, 200], [500, 100]).y > 1, 'above the floor')
+})
+
 test('a post between is no wall', () => {
   const { hand, off } = room([-1.5, 2.6, 0.2, 0.2])
   hand('pointerdown')

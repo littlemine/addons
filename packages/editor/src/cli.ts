@@ -65,7 +65,7 @@ else
       setup: { ...setup, agent, model, effort: set?.effort ?? own.effort },
     })
     console.log(
-      `\n  The editor is at ${running.url}\n  Pause the game with the \` key or the button. Ctrl+C ends the editor.\n`,
+      `\n  The editor is at ${running.url}\n  Open that address in Chrome or Edge if another browser comes up.\n  Pause the game with the \` key or the button. Ctrl+C ends the editor.\n`,
     )
     if (!values['no-open']) open(running.url)
   } catch (e) {
