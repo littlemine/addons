@@ -901,8 +901,9 @@ test('the same seed gives the same numbers, spread over 0 to 1', () => {
   assert.ok(Math.abs(list.reduce((s, v) => s + v) / list.length - 0.5) < 0.02)
 })
 
-/** A round of a game takes so many frames. Then the game asks for none until a hand begins the next round. */
-function rounds(time, life) {
+/** A round of a game takes so many frames. Then the game asks for none until a hand begins the next round. `load`: how it
+ *  gets that round. */
+function rounds(time, life, load = go => go()) {
   const seen = { rounds: 0, frames: 0, left: 0 }
   const loop = () => {
     seen.frames++
@@ -912,12 +913,12 @@ function rounds(time, life) {
     if (seen.left > 0) return
     seen.rounds++
     seen.left = life
-    time.requestFrame(loop)
+    load(() => time.requestFrame(loop))
   }
   return { seen, press }
 }
-/** Plays with the same hands: a round, a rest, and a part of the next round. */
-function live(life) {
+/** Plays with the same hands: a round, a rest, and a part of the next round, or as many as there are times. */
+function live(life, times = [1600, 800]) {
   const b = browser()
   const time = new Time(b.host)
   const rests = []
@@ -925,20 +926,30 @@ function live(life) {
   const { seen, press } = rounds(time, life)
   const click = { type: 'click', kind: 'MouseEvent', on: '#go', init: {} }
   b.pass(100)
-  for (const ms of [1600, 800]) {
+  for (const ms of times) {
     time.heard(click)
     press()
     b.pass(ms)
   }
   time.hold()
-  return { seen, tape: { steps: time.steps, signs: [], rests } }
+  if (!time.waiting) rests.push(time.steps.length)
+  return { seen, tape: { steps: time.steps, signs: [], rests, end: { time: time.now() } } }
 }
-async function edited(tape, life) {
+async function edited(tape, life, slow = 0) {
   const later = browser()
   const time = new Time(later.host)
   time.begin(tape.steps[0])
-  const { seen, press } = rounds(time, life)
+  let clock = 0
+  const waiting = []
+  const come = () => {
+    clock += 5
+    for (const w of waiting.splice(0)) w.at <= clock ? w.go() : waiting.push(w)
+    return clock
+  }
+  const load = go => (seen.rounds > 1 && slow ? waiting.push({ at: clock + slow, go }) : go())
+  const { seen, press } = rounds(time, life, load)
   const { through } = await replay(tape, {
+    now: come,
     repeat: step => time.repeat(step, press),
     ready: step => step[0] === 2 || time.waiting,
     stray: time.stray.bind(time),
@@ -956,6 +967,11 @@ test('a round that an edit has made shorter or longer ends when it ends', async 
   const { frames, left } = live(80).seen
   assert.deepEqual([longer.rounds, longer.whole], [2, true])
   assert.ok(Math.abs(longer.frames - frames) < 3 && Math.abs(longer.left - left) < 3, `${longer.frames}`)
+  // The pause comes while the game rests, or the next round has to be fetched first.
+  const [short, long] = [live(60, [1600]), live(80, [1600])]
+  assert.ok(Math.abs((await edited(short.tape, 80)).frames - long.seen.frames) < 3)
+  assert.equal((await edited(tape, 30, 400)).rounds, 2)
+  assert.equal((await edited(tape, 30, 400)).frames, live(30).seen.frames)
 })
 
 test('timers that an edit has moved do not use up the time for its files', async () => {

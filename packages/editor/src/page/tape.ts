@@ -193,6 +193,19 @@ export async function playBack(
    *  for something else, and that takes another time on every run. */
   let framed: number | undefined
   const waits = () => game.ready([0, time, []])
+  /** The loop goes on now where it rested then, before this step. */
+  const rest = async (step: number, end: number) => {
+    while (framed !== undefined && resting.has(step) && framed + FRAME < end && waits()) {
+      framed += FRAME
+      time = Math.max(time, framed)
+      await strays()
+      game.repeat([0, time, []])
+      if (!waits()) framed = undefined
+      await game.turn()
+    }
+  }
+  /** Whether a click there wakes a game that rests. It may load something first. */
+  const wakes = new Map<string, ReturnType<typeof hopes>>()
   let next = 0
   /** When the last objects came, and when the game did something last or was told to. A mere move of the hand is
    *  nothing. */
@@ -204,15 +217,7 @@ export async function playBack(
   await arrive(1)
   for (const [i, step] of steps.entries()) {
     if (step[0] === 3) continue
-    // The loop goes on now where it rested then.
-    while (framed !== undefined && resting.has(i) && framed + FRAME < step[1] && waits()) {
-      framed += FRAME
-      time = Math.max(time, framed)
-      await strays()
-      game.repeat([0, time, []])
-      if (!waits()) framed = undefined
-      await game.turn()
-    }
+    await rest(i, step[1])
     time = step[1]
     await strays()
     while (signs[next] && signs[next]![0] < i) next++
@@ -258,6 +263,11 @@ export async function playBack(
     else if (there && (step[0] === 0 || !waited)) framed = time
     if (there && drawn && step[0] === 0) await game.frame()
     else if (there) await game.turn()
+    if (asleep !== undefined && there && step[0] === 2 && step[3].type === 'click') {
+      const { on } = step[3]
+      if (!wakes.has(on)) wakes.set(on, hopes(until))
+      await wakes.get(on)!(waits)
+    }
     // What came after a step that is left out comes all the same.
     await arrive(i + 1)
     await looks(() => game.left() <= 0)
@@ -266,7 +276,9 @@ export async function playBack(
       game.progress(i / steps.length)
     }
   }
-  time = end?.time ?? time
+  const { time: over = time } = end ?? {}
+  await rest(steps.length, over)
+  time = over
   await strays()
   // What is to be seen is the change, and a new model may be all of it.
   await news(() => !isNew(Infinity), PATIENCE / 2)

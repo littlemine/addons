@@ -8,31 +8,10 @@ import { Vector3 } from 'three/src/math/Vector3.js'
 import { isBare } from './pick.ts'
 import type { Inner, View } from './stage.ts'
 
-/** Something that a shader reads. */
-interface Input {
-  value: Inner
-}
 const ONE = new Vector3(1, 1, 1)
 /** What three.js calls the way that WebGPU counts depth. */
 const WEBGPU = 2001
 const BACK_SIDE = 1
-
-/** The numbers of a camera that games hand to their own shaders. */
-function numbersOf(world: Matrix4, lens: Matrix4) {
-  const back = world.clone().invert()
-  const all = lens.clone().multiply(back)
-  const ahead = new Vector3(0, 0, -1).transformDirection(world)
-  return {
-    matrices: [world.clone(), back, lens.clone(), lens.clone().invert(), all, all.clone().invert()],
-    vectors: [new Vector3().setFromMatrixPosition(world), ahead],
-  }
-}
-/** Zeros and ones are what anything has that nobody has given a value of its own, and many a light and wind. */
-const plain = (v: number[]) => v.every(n => n === 0 || Math.abs(n) === 1)
-const close = (a: number[], b: number[]) => {
-  const by = 1e-9 * Math.max(...b.map(Math.abs))
-  return a.every((v, i) => Math.abs(v - b[i]!) <= by)
-}
 
 export class FreeCamera {
   readonly at = new Vector3()
@@ -48,7 +27,6 @@ export class FreeCamera {
   private readonly lens: Matrix4
   readonly up: Vector3
   private readonly skies: Object3D[]
-  private readonly inputs: Input[]
 
   constructor(view: View) {
     const { camera, scene } = view
@@ -59,12 +37,9 @@ export class FreeCamera {
     this.world.decompose(this.at, this.turned, new Vector3())
     this.up = new Vector3().copy(camera.up as unknown as Vector3).normalize()
     this.skies = []
-    const inputs = new Set<Input>()
     scene.traverse(o => {
       if (this.isSky(o)) this.skies.push(o)
-      for (const m of [(o as Mesh).material ?? []].flat()) collect(m, inputs)
     })
-    this.inputs = [...inputs]
   }
 
   /** A dome or box around everything that the game keeps around its camera, though maybe at one height, and maybe a frame
@@ -188,30 +163,6 @@ export class FreeCamera {
     return [area.x + ((local.x + 1) / 2) * area.w, area.y + ((1 - local.y) / 2) * area.h]
   }
 
-  /** Games copy where their camera stands into their own shaders, for clouds, water or fog. Those get this place too. */
-  private tell(): () => void {
-    const was = numbersOf(this.world, this.lens)
-    const now = numbersOf(this.matrix, this.seen)
-    const back: (() => void)[] = []
-    for (const input of this.inputs) {
-      const { value } = input
-      const matrix = !!value?.isMatrix4
-      if (!matrix && !value?.isVector3) continue
-      const from = matrix ? was.matrices : was.vectors
-      const own = value.toArray() as number[]
-      if (plain(own)) continue
-      const i = from.findIndex(f => close(own, f.toArray()))
-      if (i < 0) continue
-      const to = matrix ? now.matrices[i] : now.vectors[i]
-      if (!to) continue
-      value.copy(to)
-      back.push(() => value.fromArray(own))
-    }
-    return () => {
-      for (const f of back.reverse()) f()
-    }
-  }
-
   /** The game's camera stands here now. What is fixed to it, such as a tool in the player's hand, stays where it is in
    *  the world, and a sky goes along. Returns what takes that back. */
   put(): () => void {
@@ -265,9 +216,7 @@ export class FreeCamera {
     camera.projectionMatrix.copy(seen as never)
     camera.projectionMatrixInverse.copy(seen.invert() as never)
     camera.updateMatrixWorld(true)
-    const untell = this.tell()
     return () => {
-      untell()
       ;(camera as PerspectiveCamera).near = near
       camera.position.copy(stood[0])
       camera.quaternion.copy(stood[1])
@@ -283,19 +232,4 @@ export class FreeCamera {
       for (const s of this.skies) s.updateMatrixWorld(true)
     }
   }
-}
-
-/** The values that a material hands to its shader, in either way that three.js has. */
-function collect(material: Material, into: Set<Input>) {
-  const m = material as unknown as Record<string, Inner>
-  for (const u of Object.values(m.uniforms ?? {})) if (u) into.add(u as Input)
-  if (!m.isNodeMaterial) return
-  const seen = new Set<unknown>()
-  const walk = (node: Inner) => {
-    if (!node?.isNode || seen.has(node) || seen.size > 4000) return
-    seen.add(node)
-    if (node.isUniformNode) into.add(node)
-    for (const c of node.getChildren?.() ?? []) walk(c)
-  }
-  for (const [k, v] of Object.entries(m)) if (k.endsWith('Node')) walk(v)
 }

@@ -66,10 +66,14 @@ export class Desk {
   /** The wishes that the agent has heard of itself. Of those from before the editor was started it knows nothing. */
   private readonly heard = new Set<number>()
   private readonly known = new Set<string>()
+  /** Those that a change has mended. When it is taken back, they are there again. */
+  private readonly mended = new Set<string>()
   /** What the game of the load before this one has said went wrong, and what this one says. */
   private errors: [before: Set<string>, now: Set<string>] = [new Set(), new Set()]
   /** The project's type errors before the next wish, or before this one. Nothing if a wish had left some already. */
   private typesBefore?: Promise<string[] | undefined>
+  /** The same, for the next time that the editor is started. */
+  private typesKept?: string[]
   private checking: Promise<unknown> = Promise.resolve()
   private halt = new AbortController()
   private loaded?: (l?: Loaded) => void
@@ -102,6 +106,10 @@ export class Desk {
     const file = join(home, 'wishes.json')
     const wishes: Wish[] = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []
     this.state = { project: name, game, agent: agentName, load: 0, wishes, models }
+    const notes = join(home, 'known.json')
+    const { known = [], types } = existsSync(notes) ? JSON.parse(readFileSync(notes, 'utf8')) : {}
+    for (const e of known) this.known.add(e)
+    this.typesKept = types
     const broken = current(this.state)
     // Only while the agent works, what changes is its work.
     const working = wishes.find(w => w.unkept) ?? (broken?.stage === 'working' ? broken : undefined)
@@ -121,7 +129,11 @@ export class Desk {
       broken.said.push({ by: 'agent', text: 'The editor ended in the middle of this.' })
       this.show()
     }
-    if (!current(this.state) && !this.leftBroken) this.typesBefore = this.types()
+    // With a change in it that is still open, the game no longer shows what was wrong before.
+    if (!current(this.state)?.changes.length && !this.leftBroken) {
+      this.known.clear()
+      this.typesBefore = this.types()
+    } else this.typesBefore = Promise.resolve(types)
   }
 
   /** One after the other. */
@@ -146,8 +158,10 @@ export class Desk {
       said: w.said.map(s => ({ ...s, pictures: undefined })),
     }))
     try {
-      if (keep) save(file, wishes)
-      else utimesSync(file, new Date(), new Date())
+      if (keep) {
+        save(file, wishes)
+        save(join(this.options.home, 'known.json'), { known: [...this.known], types: this.typesKept })
+      } else utimesSync(file, new Date(), new Date())
     } catch (e) {
       // A full disk. The work itself can go on.
       console.error(`What was said could not be written down: ${(e as Error).message}`)
@@ -178,8 +192,10 @@ export class Desk {
   /** What the game's page is to play. Vite loads a page again on its way when a package is new to it, so it can take
    *  more than one. A game that loads itself again on every tape would do so forever. */
   forPage(): Omit<Start, 'editor'> {
-    if (current(this.state)) this.tried = true
+    if (current(this.state)?.changes.length) this.tried = true
     const { tape, play } = this
+    // It starts anew. Later, only the same minutes can be held against each other.
+    if (!tape) this.errors[1] = new Set()
     const spots = [...this.spots, ...this.views]
     return this.pages++ < PAGES ? { tape, play, spots } : { store: tape?.store }
   }
@@ -201,7 +217,8 @@ export class Desk {
       const [before, now] = this.errors
       for (const e of action.errors) now.add(plain(e))
       // The same minutes without it: it is mended. If it comes again, that is something new.
-      if (action.off !== undefined) for (const e of before) if (!now.has(e)) this.known.delete(e)
+      if (action.off !== undefined)
+        for (const e of before) if (!now.has(e) && this.known.delete(e)) this.mended.add(e)
       if (this.loaded) {
         this.loaded(action)
         this.loaded = undefined
@@ -275,6 +292,7 @@ export class Desk {
     // Of a wish that was finished, went on and came to nothing, only what came last.
     const half = way === 'undo' ? wish.finished?.at(-1) : undefined
     const later = this.state.wishes.filter(w => w.id > id && !w.undone).map(w => w.id)
+    this.others()
     let went: Moved
     try {
       went = half ? this.restore(wish, later) : this.history[way](id, later)
@@ -300,6 +318,7 @@ export class Desk {
       this.show()
       return left
     }
+    for (const e of this.mended) this.known.add(e)
     const what = half ? half.words : wish.said[0]!.text
     if (!half) wish.undone = way === 'undo'
     this.news.push(
@@ -308,7 +327,8 @@ export class Desk {
     this.reload()
     // What another wish has built on this can be broken now.
     this.tried = this.changed
-    this.typesBefore = this.types()
+    // What a wish has left broken stays its own.
+    if (!this.leftBroken) this.typesBefore = this.types()
     this.show()
     return left
   }
@@ -350,6 +370,7 @@ export class Desk {
     let news = `The creator has dropped this: "${wordsOf(wish)}". Do nothing more for it.`
     let went: Moved = { moved: 0, left: [] }
     try {
+      this.others()
       let text = ''
       if (wish.finished) {
         went = this.restore(wish)
@@ -362,7 +383,10 @@ export class Desk {
       }
       text += stays(went) ?? ''
       if (text) wish.said.push({ by: 'agent', text: text.trim() })
-      if (went.moved) news += ' What you had changed for it is taken back.'
+      if (went.moved) {
+        for (const e of this.mended) this.known.add(e)
+        news += ' What you had changed for it is taken back.'
+      }
     } catch (e) {
       const nothing = e instanceof Conflict
       const why = nothing
@@ -439,7 +463,7 @@ export class Desk {
       // What the last wish has left wrong belongs to itself, and not to a new one.
       if (left || (others && (!known || finished))) this.typesBefore = this.types()
       // From here on the files are the agent's.
-      await this.typesBefore
+      this.typesKept = await this.typesBefore
       if (this.stopping) throw new Stopped()
       await this.carry(wish, await this.message(wish, action, earlier), [
         ...(this.before ? [this.before] : []),
@@ -494,7 +518,7 @@ export class Desk {
     /** What an earlier round of this wish has left wrong stays its own. */
     const mine = (wish.changes.length ? (wish.open ?? []) : []).map(plain).filter(e => !wish.old?.includes(e))
     /** What the game says without any change for this wish. */
-    let old: string[] = []
+    let old: string[] = wish.old ?? []
     let say = ''
     for (let mend = 0; ; ) {
       if (this.stopping) throw new Stopped()

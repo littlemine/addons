@@ -70,14 +70,17 @@ function agent(root) {
           .replace(/PLAYER_SIZE = \d/, `PLAYER_SIZE = ${size}`)
           .replace('const crates', `${hat}const crates`),
       )
-      // Another card before the others, and no button for the start.
-      if (size === 2)
-        writeFileSync(
-          page,
-          readFileSync(page, 'utf8')
-            .replace('<button><i>1</i>', '<button><i>0</i><b>Scarf</b></button><button><i>1</i>')
-            .replace('id="start"', 'id="start" hidden'),
-        )
+      // Two more cards before the others, and no button for the start. Then neither boots nor fog.
+      const menu = readFileSync(page, 'utf8')
+      const card = name => `<button><i>0</i><b>${name}</b></button>`
+      writeFileSync(
+        page,
+        size === 2
+          ? menu
+              .replace('<button><i>1</i>', `${card('Scarf')}${card('Gloves')}<button><i>1</i>`)
+              .replace('id="start"', 'id="start" hidden')
+          : menu.replace('<button><i>2</i><b>Boots</b></button>', '').replace('<label>', '<label hidden>'),
+      )
       const play = [
         { keys: ['KeyD'], seconds: 1 },
         size === 3 ? { keys: ['KeyR'], seconds: 3 } : { keys: ['KeyA', 'Mouse'], seconds: 0.5 },
@@ -293,7 +296,7 @@ async function run(browser, build, port, dense) {
     await page.waitForFunction(() => !document.body.classList.contains('returning'))
     alike(
       { ...(await game()), size: 1, longest: 0 },
-      { ...there, menu: begun, longest: 0 },
+      { ...there, menu: { ...begun, bought: '', fog: 0 }, longest: 0 },
       'one more object moves no other',
     )
     assert.equal((await game()).size, 3)

@@ -133,6 +133,8 @@ export function at(place: string): EventTarget | undefined {
     // A new one may have come before it. If there are as many as before, only its text is another one. Else it is gone.
     const same = words ? like.filter(e => markOf(e) === mark && wordsIn(e) === words) : []
     if (same.length) el = same.includes(there!) ? there : same[0]
+    // One like it that has gone was not this one or that.
+    else if (words && like.length !== Number(of)) el = undefined
     else if (!mark || (there && markOf(there) === mark)) el = there
     else el = like.find(e => markOf(e) === mark) ?? (like.length === Number(of) ? there : undefined)
   }
@@ -141,7 +143,7 @@ export function at(place: string): EventTarget | undefined {
 /** What an event of a tape is for. Keys go to whatever has the focus if the element that had it is gone. */
 const targetOf = ({ on, kind }: Heard): EventTarget | undefined =>
   at(on) ?? (kind === 'KeyboardEvent' ? (document.activeElement ?? document) : undefined)
-const HIT = /^(pointerdown|mousedown|click|touchstart)$/
+const HIT = /^(pointerdown|mousedown|click|touchstart|input|change)$/
 /** Whether a hand could hit it now. */
 function open(target: EventTarget): boolean {
   const el = target as Element

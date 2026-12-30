@@ -471,7 +471,7 @@ function take({ editor, tape, play, spots = [], store: given }: Start) {
       signs,
       files,
       begun,
-      rests,
+      rests: time.waiting ? rests : [...rests, time.steps.length],
       end: {
         time: time.now(),
         game: placeOf(stage.main()?.camera),

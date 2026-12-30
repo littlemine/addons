@@ -1177,15 +1177,154 @@ test('what went wrong before its first change is not a wish’s own when that go
     t,
     [
       ...[look, change('let size = 2\n', done('Bigger.')), () => done('Bigger.')],
-      ...[look, change('let size = 3\n', done('Bigger still.')), () => done('Bigger still.')],
+      ...[change('let size = 3\n', done('Bigger still.')), () => done('Bigger still.')],
+      ...[look, change('let size = 4\n', done('Even bigger.')), () => done('Even bigger.')],
     ],
     () => ({ errors: ['no bark.png'], off: 0, picture: picture('now') }),
   )
   await say('Bigger.', { pack })
   await until('done')
-  await say('A bit more.', { on: true, pack })
-  await until('done')
+  for (const more of ['A bit more.', 'Once more.']) {
+    await say(more, { on: true, pack })
+    await until('done')
+  }
+  assert.equal(heard.length, 8)
   for (const text of heard) assert.doesNotMatch(text, /went wrong after your change/)
+})
+
+/** A type check that takes each line BAD for an error. */
+function typed(root) {
+  const bin = join(root, 'node_modules/typescript/bin')
+  mkdirSync(bin, { recursive: true })
+  const tsc = `
+    require('node:fs').readFileSync('game.js', 'utf8').split('\\n').forEach((line, i) => {
+      if (line.startsWith('BAD')) console.log('game.js(' + (i + 1) + ',1): error TS2: ' + line)
+    })`
+  writeFileSync(join(bin, 'tsc'), tsc)
+  writeFileSync(join(root, 'tsconfig.json'), '{}')
+}
+const blamed = /went wrong after your change/
+
+test('what was always wrong is still known when the editor is started again in the middle of a wish', async t => {
+  const game = () => ({ errors: ['no music.mp3'], off: 0 })
+  const first = setup(
+    t,
+    [change('BAD_old\nlet size = 2\n', { outcome: 'ask', say: 'How big?', wants: 'text' })],
+    game,
+  )
+  typed(first.root)
+  first.write('BAD_old\nlet size = 1\n')
+  await first.desk.act({ do: 'loaded', load: 0, errors: ['no music.mp3'] })
+  await first.say('Bigger.')
+  await first.until('asking')
+  await first.desk.close()
+  const { desk, heard, say, until } = setup(
+    t,
+    [
+      change('BAD_old\nBAD_new\nlet size = 3\n', done('Three.')),
+      change('BAD_old\nlet size = 3\n', done('Three.')),
+    ],
+    game,
+    first,
+  )
+  await desk.act({ do: 'loaded', load: 0, errors: ['no music.mp3'] })
+  await say('Three.', { to: 1 })
+  assert.equal((await until('done')).open, undefined)
+  assert.match(heard[1], blamed)
+  assert.match(heard[1], /BAD_new/)
+  assert.doesNotMatch(heard[1], /BAD_old|change:\n.*music/)
+})
+
+test('an old error that was away for a while is still an old one', async t => {
+  let wrong = ['no boom.mp3']
+  const all = (more = {}) =>
+    setup(
+      t,
+      [
+        change('let size = 2\n', done('Two.')),
+        change('let size = 3\n', done('Three.')),
+        change('let size = 4\n', done('Four.')),
+      ],
+      () => ({ errors: wrong, off: 0, ...more }),
+    )
+  // A wish takes away what goes wrong, and is taken back.
+  const one = all()
+  await one.desk.act({ do: 'loaded', load: 0, errors: wrong })
+  wrong = []
+  await one.say('No explosions.')
+  await one.until('done')
+  wrong = ['no boom.mp3']
+  await one.desk.act({ do: 'undo', id: 1 })
+  await new Promise(done => setTimeout(done, 20))
+  await one.say('Bigger.')
+  assert.equal((await one.until('done')).open, undefined)
+  // Or it comes in minute two, and the game was started again and played for one.
+  const two = all()
+  await two.desk.act({ do: 'loaded', load: 0, errors: wrong })
+  await two.say('Bigger.')
+  await two.until('done')
+  await two.desk.act({ do: 'tape' })
+  two.desk.forPage()
+  wrong = []
+  await two.desk.act({ do: 'loaded', load: 1, errors: [] })
+  await two.say('Bigger still.')
+  await two.until('done')
+  wrong = ['no boom.mp3']
+  await two.desk.act({ do: 'loaded', load: 2, errors: wrong })
+  await two.say('More.')
+  assert.equal((await two.until('done')).open, undefined)
+})
+
+test('what goes wrong after a question that has changed nothing is the game’s own', async t => {
+  const views = [{ n: 0, from: [0, 9, 0], point: [0, 0, 0] }]
+  let wrong = []
+  const { desk, heard, say, until } = setup(
+    t,
+    [
+      () => ({ ...done('Let me see.'), views }),
+      () => done('A barn.'),
+      change('let size = 2\n', done('Red.')),
+    ],
+    () => ({ errors: wrong, off: 0, picture: picture('now') }),
+  )
+  await say('What is that?', { pack })
+  await until('done')
+  wrong = ['no boom.mp3']
+  await desk.act({ do: 'loaded', load: desk.state.load, errors: wrong })
+  await say('A red sky.')
+  assert.equal((await until('done')).open, undefined)
+  for (const text of heard) assert.doesNotMatch(text, blamed)
+})
+
+test('a type error that a wish has left stays its own when a round of it is taken back', async t => {
+  const { desk, root, heard, say, until } = setup(t, [
+    ...[change('BAD\n', done('Done.')), () => done('I can’t mend it.')],
+    ...[change('BAD\nlet more\n', done('More.')), () => done('Still not.')],
+    ...[change('BAD\nlet less\n', done('Less.')), () => done('Still not.')],
+  ])
+  typed(root)
+  await say('One.')
+  await until('done')
+  await say('Two.', { on: true })
+  await until('done')
+  await desk.act({ do: 'undo', id: 1 })
+  await say('Three.', { on: true })
+  assert.deepEqual((await until('done')).open, ['game.js(1,1): error TS2: BAD'])
+  assert.match(heard.at(-1), blamed)
+})
+
+test('the agent hears of what the creator has changed by hand, also if they take something back first', async t => {
+  const { desk, heard, root, say, until } = setup(t, [
+    change('let size = 2\n', done('Two.')),
+    change('let size = 3\n', done('Three.')),
+  ])
+  await say('Bigger.')
+  await until('done')
+  writeFileSync(join(root, 'rules.js'), 'let lives = 5\n')
+  await desk.act({ do: 'undo', id: 1 })
+  await say('Fewer lives.')
+  await until('done')
+  assert.match(heard[1], /changed files themselves: rules\.js/)
 })
 
 test('the limit of a day that changed nothing says nothing about the game', async t => {
