@@ -443,6 +443,21 @@ test('one game is open in one editor', async t => {
   await (await edit(options)).close()
 })
 
+test('the only page of a folder is the game, whatever its name', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'editor-desk-'))
+  const home = mkdtempSync(join(tmpdir(), 'editor-home-'))
+  t.after(() => [root, home].forEach(d => rmSync(d, { recursive: true, force: true })))
+  const start = () =>
+    edit({ target: root, home, port: 5494, setup: { agent: 'claude', programs: [] }, agent: { stop() {} } })
+  await assert.rejects(start(), /no page\. Name the folder/)
+  writeFileSync(join(root, 'my game.html'), '<p>A game')
+  const running = await start()
+  assert.match(running.game, /\/my%20game\.html$/)
+  await running.close()
+  writeFileSync(join(root, 'about.html'), '<p>About')
+  await assert.rejects(start(), /several pages\. Name the folder/)
+})
+
 test('the creator goes on with a finished wish, and it is still one step back', async t => {
   const { desk, say, until, read } = setup(t, [
     change('let size = 2\n', done('Bigger.')),

@@ -82,15 +82,21 @@ function portOf(place: string, chance: number): number {
   return port
 }
 
+/** The page of a game that is plain files. */
+function pageOf(root: string): string {
+  const pages = readdirSync(root).filter(n => /\.html?$/i.test(n))
+  if (pages.includes('index.html')) return 'index.html'
+  if (pages.length === 1) return pages[0]!
+  throw Error(
+    `${root} has no "dev" command and ${pages.length ? 'several pages' : 'no page'}. Name the folder that "npm run dev" works in, or a page.`,
+  )
+}
+
 export async function edit({ target, command, log, port: wanted, setup, agent, home }: EditOptions) {
   const path = realpathSync(target)
   const folder = statSync(path).isDirectory()
   const root = folder ? path : dirname(path)
-  const page = !folder ? basename(path) : commandOf(root, command) ? undefined : 'index.html'
-  if (page && !existsSync(join(root, page)))
-    throw Error(
-      `${root} has no "dev" command and no index.html. Name the folder that "npm run dev" works in, or a page.`,
-    )
+  const page = !folder ? basename(path) : commandOf(root, command) ? undefined : pageOf(root)
   const hash = createHash('sha256').update(root).digest('hex').slice(0, 8)
   const id = `${basename(root)}-${hash}`
   const place = home ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'threert-editor', id)
